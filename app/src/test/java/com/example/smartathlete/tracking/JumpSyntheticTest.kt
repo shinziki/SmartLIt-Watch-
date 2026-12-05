@@ -75,8 +75,44 @@ class JumpSyntheticTest {
         assertEquals(0, run(soft, armSwing = true, tuck = true).jumps)
     }
 
-    private fun run(sig: Signal, armSwing: Boolean = false, tuck: Boolean = false): Run {
-        val d = JumpDetector().apply { this.armSwing = armSwing; this.tuck = tuck }
+    /**
+     * Rising onto the toes in place of a tuck jump (pilot 2026-12-01): a push, the wrist a
+     * little light (~[lightG]) for [upMs] as the heels come back down, then the heels hit the
+     * ground. The feet never leave it.
+     */
+    private fun Signal.tiptoe(lightG: Float = 0.7f, upMs: Long = 180, pushMs: Long = 250): Signal {
+        hold(500, g)
+        hold(pushMs, 1.5f * g)
+        hold(upMs, lightG * g, 1.5f)
+        hold(30, 2.2f * g)
+        hold(170, 1.3f * g)
+        return hold(700, g)
+    }
+
+    @Test
+    fun tiptoeingIsNotATuckJump() {
+        val r = run(Signal().tiptoe(), armSwing = true, tuck = true)
+        assertEquals(r.reasons.joinToString("\n"), 0, r.jumps)
+    }
+
+    @Test
+    fun highTuckJumpNeverTrulyLightStillCounts() {
+        // Three real tuck jumps (2026-11-26) never read under ~0.6 g but flew 340-600 ms, with a
+        // long leg push (8-9.5 m/s measured): a push that can launch that flight (see
+        // JumpDetector.TUCK_MIN_PUSH_RATIO; 250 ms at 1.5 g couldn't)
+        val r = run(Signal().tiptoe(lightG = 0.65f, upMs = 350, pushMs = 450), armSwing = true, tuck = true)
+        assertEquals(r.reasons.joinToString("\n"), 1, r.jumps)
+    }
+
+    private fun run(
+        sig: Signal, armSwing: Boolean = false, tuck: Boolean = false,
+        clearTakeoff: Boolean = false, sideways: Boolean = false, plyo: Boolean = false,
+    ): Run {
+        val d = JumpDetector().apply {
+            this.armSwing = armSwing; this.tuck = tuck; plyometric = plyo
+            if (clearTakeoff) { inPlace = true; needsClearTakeoff = true }
+            sidewaysBound = sideways
+        }
         val reasons = mutableListOf<String>()
         d.log = { reasons += it }
         var jumps = 0; var swings = 0
@@ -147,6 +183,120 @@ class JumpSyntheticTest {
         val sig = Signal().jump(flightMs = 350, flightSpin = 6.5f)
         assertEquals("jump in place: that much turn is an arm swing", 0, run(sig).jumps)
         val r = run(sig, armSwing = true)
+        assertEquals(r.reasons.joinToString("\n"), 1, r.jumps)
+    }
+
+    /**
+     * A faked jump squat (pilot 2026-12-01): the full movement with the feet staying on the
+     * ground. Rising onto the toes and braking the arms gives two short dips (~0.4 g) with a
+     * heavier moment between them, ~140 ms light in all, then the heels come down.
+     */
+    private fun Signal.groundedJumpSquat(): Signal {
+        hold(500, g)
+        hold(300, 1.5f * g)
+        hold(70, 0.4f * g, 1f)
+        hold(30, 0.75f * g, 1f)
+        hold(70, 0.4f * g, 1f)
+        hold(30, 2.5f * g)
+        hold(170, 1.3f * g)
+        return hold(700, g)
+    }
+
+    @Test
+    fun jumpSquatWithTheFeetOnTheGroundIsNotCounted() {
+        val r = run(Signal().groundedJumpSquat(), armSwing = true, clearTakeoff = true)
+        assertEquals(r.reasons.joinToString("\n"), 0, r.jumps)
+    }
+
+    @Test
+    fun jumpSquatNeverTrulyWeightlessIsNotCounted() {
+        // One stretch long enough, but only down to ~0.5 g: the feet still carry weight
+        val sig = Signal().hold(500, g).hold(300, 1.5f * g).hold(200, 0.5f * g, 1f)
+            .hold(30, 2.5f * g).hold(170, 1.3f * g).hold(700, g)
+        val r = run(sig, armSwing = true, clearTakeoff = true)
+        assertEquals(r.reasons.joinToString("\n"), 0, r.jumps)
+    }
+
+    @Test
+    fun realJumpSquatStillCounts() {
+        // The lowest real one recorded: ~190 ms truly weightless in one stretch
+        val r = run(Signal().jump(flightMs = 200, landG = 1.8f), armSwing = true, clearTakeoff = true)
+        assertEquals(r.reasons.joinToString("\n"), 1, r.jumps)
+    }
+
+    /**
+     * Stepping from one foot to the other in place of a skater bound (pilot 2026-12-01): the
+     * arms swing across, so the wrist reads light (~0.75 g) for a while, but the body never
+     * leaves the ground and the foot is put down from no height (~1.7 g).
+     */
+    private fun Signal.sideStep(landG: Float = 1.7f): Signal {
+        hold(500, g)
+        hold(250, 1.5f * g, 2f)
+        hold(200, 0.75f * g, 2f)
+        hold(30, landG * g)
+        hold(170, 1.3f * g)
+        return hold(700, g)
+    }
+
+    @Test
+    fun skaterSideStepWithoutAFlightIsNotCounted() {
+        val r = run(Signal().sideStep(), armSwing = true, sideways = true)
+        assertEquals(r.reasons.joinToString("\n"), 0, r.jumps)
+    }
+
+    /**
+     * Sliding the feet across with the arms swinging (watch recording 2026-12-01): a short
+     * truly light moment ([weightlessMs] at ~0.3 g), the rest ~0.75 g, then a [landG] stop.
+     */
+    private fun Signal.slide(weightlessMs: Long, landG: Float): Signal {
+        hold(500, g)
+        hold(250, 1.5f * g, 2f)
+        hold(weightlessMs, 0.3f * g, 2f)
+        hold(200 - weightlessMs, 0.75f * g, 2f)
+        hold(30, landG * g)
+        hold(170, 1.3f * g)
+        return hold(700, g)
+    }
+
+    @Test
+    fun skaterSlideWithAShortLightMomentAndAMediumLandingIsNotCounted() {
+        val r = run(Signal().slide(weightlessMs = 120, landG = 2.6f), armSwing = true, sideways = true)
+        assertEquals(r.reasons.joinToString("\n"), 0, r.jumps)
+    }
+
+    @Test
+    fun skaterBoundWithAClearFlightCountsOnAGentleLanding() {
+        val r = run(Signal().slide(weightlessMs = 160, landG = 2.2f), armSwing = true, sideways = true)
+        assertEquals(r.reasons.joinToString("\n"), 1, r.jumps)
+    }
+
+    @Test
+    fun skaterBoundWithoutAWeightlessMomentCountsOnAHardLanding() {
+        // Real bounds recorded with the arms swinging all through the flight land hard (2.5-11 g)
+        val r = run(Signal().sideStep(landG = 5f), armSwing = true, sideways = true)
+        assertEquals(r.reasons.joinToString("\n"), 1, r.jumps)
+    }
+
+    @Test
+    fun everyPlyoJumpMustShowTheFeetLeavingTheGround() {
+        // Box-type plyo jump: a clear flight counts...
+        val real = run(Signal().jump(flightMs = 250), plyo = true)
+        assertEquals(real.reasons.joinToString("\n"), 1, real.jumps)
+        // ...the same shape never truly weightless (~0.55 g "flight") is turned down
+        val grounded = Signal().hold(500, g).hold(250, 1.5f * g).hold(250, 0.55f * g, 0.5f)
+            .hold(30, 3f * g).hold(170, 1.3f * g).hold(700, g)
+        val r = run(grounded, plyo = true)
+        assertEquals(r.reasons.joinToString("\n"), 0, r.jumps)
+        assertTrue(r.reasons.joinToString("\n"), r.reasons.any { "lift-off" in it || "ragged" in it })
+    }
+
+    @Test
+    fun skaterBoundWithNoWeightlessMomentNeedsAHardLandingToShowLiftOff() {
+        // Arms swinging hide the flight: skater bounds rely on their side-step rule alone
+        // (QA 2026-12-02: the general lift-off check turned down half the real bounds).
+        // A 2.5 g step across is turned down; a 3.5 g landing from a real bound counts.
+        assertEquals(0, run(Signal().sideStep(landG = 2.5f), armSwing = true, sideways = true, plyo = true).jumps)
+        val r = run(Signal().sideStep(landG = 3.5f), armSwing = true, sideways = true, plyo = true)
         assertEquals(r.reasons.joinToString("\n"), 1, r.jumps)
     }
 

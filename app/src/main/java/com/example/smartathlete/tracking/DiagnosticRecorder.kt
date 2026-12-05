@@ -19,8 +19,10 @@ import java.util.concurrent.Executors
  * find which check turned down a real movement.
  *
  * Files: <external files dir>/diagnostics/<yyyyMMdd-HHmmss>_<profile>.csv, one per sensor
- * start (drill profile switch). Get them with:
+ * start (drill profile switch), plus <same name>.session.json naming the session it was
+ * recorded in. Get them with:
  *   adb pull /sdcard/Android/data/com.example.smartathlete/files/diagnostics
+ * or, away from a PC, from the phone app once the session is over (DiagnosticExport).
  *
  * Rows (times are sensor time, ms):
  *   # key=value                           header (device, profile, sensors)
@@ -43,21 +45,53 @@ class DiagnosticRecorder private constructor(private val dir: File) {
         /** Lines are handed to the writer thread in chunks of about this size */
         private const val FLUSH_CHARS = 16 * 1024
 
+        /** Next to each recording: the session it belongs to */
+        const val SESSION_SUFFIX = ".session.json"
+
         /** A recorder in debuggable builds, null in release builds. */
         fun forDebugBuild(context: Context): DiagnosticRecorder? {
             if (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return null
             val base = context.getExternalFilesDir(null) ?: context.filesDir
             return DiagnosticRecorder(File(base, "diagnostics"))
         }
+
+        /** A recorder writing to [dir] (unit tests) */
+        internal fun inFolder(dir: File) = DiagnosticRecorder(dir)
     }
+
+    /** The session being run (set by the watch UI), or null between sessions. */
+    data class SessionTag(val sid: String?, val title: String?)
+
+    /** Folder the recordings are written to */
+    val folder: File get() = dir
+
+    /**
+     * The session running now, or null when none is. Recordings started during it are tagged
+     * with it, and nothing is handed out while it is set (DiagnosticExport).
+     */
+    @Volatile
+    var session: SessionTag? = null
 
     private val writer = Executors.newSingleThreadExecutor { r -> Thread(r, "diag-writer").apply { isDaemon = true } }
     private val buf = StringBuilder(FLUSH_CHARS + 512)
+    @Volatile
     private var file: File? = null
     private var written = 0L
     private var full = false
 
     val recording: Boolean get() = file != null && !full
+
+    /** Name of the file being written now (it must not be handed out half-written), or null */
+    val openFileName: String? get() = file?.name
+
+    /** Waits until everything queued so far is on disk (not for the sensor thread). */
+    fun awaitWrites(timeoutMs: Long = 5_000) {
+        try {
+            writer.submit {}.get(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+        } catch (e: Exception) {
+            Log.w(TAG, "Writes still pending", e)
+        }
+    }
 
     /** Starts a new file; [header] lines are written as "# key=value". */
     fun begin(label: String, header: Map<String, Any?>) {
@@ -71,11 +105,22 @@ class DiagnosticRecorder private constructor(private val dir: File) {
         buf.append("# device=").append(Build.MANUFACTURER).append(' ').append(Build.MODEL).append('\n')
         header.forEach { (k, v) -> buf.append("# ").append(k).append('=').append(v).append('\n') }
         buf.append("# columns: S,t,ax,ay,az,gx,gy,gz,gyroOk | B,t,hPa | H,t,bpm | E,t,kind,detail\n")
+        val tag = session
         writer.execute {
             try {
                 dir.mkdirs()
                 dir.listFiles { x -> x.name.endsWith(".csv") }?.sortedByDescending { it.name }
                     ?.drop(KEEP_FILES - 1)?.forEach { it.delete() }
+                // Session notes whose recording was deleted (the new file has none yet)
+                val newNote = f.name.removeSuffix(".csv") + SESSION_SUFFIX
+                dir.listFiles { x -> x.name.endsWith(SESSION_SUFFIX) && x.name != newNote }
+                    ?.filter { !File(dir, it.name.removeSuffix(SESSION_SUFFIX) + ".csv").exists() }
+                    ?.forEach { it.delete() }
+                if (tag != null) {
+                    File(dir, newNote).writeText(
+                        "{\"sid\":${DiagnosticExport.json(tag.sid)},\"title\":${DiagnosticExport.json(tag.title)}}"
+                    )
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Could not prepare $dir", e)
             }

@@ -147,6 +147,27 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
                 return "tuck" !in n && "star" !in n
             }
 
+            /**
+             * Skater bounds (see JumpDetector.sidewaysBound). Every workout in the drill must be
+             * one: in a mix, the other jumps keep their own landing rules.
+             */
+            fun sidewaysBound(name: String?): Boolean {
+                val parts = name?.lowercase()?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+                if (parts.isNullOrEmpty()) return false
+                return parts.all { "skater" in it }
+            }
+
+            /**
+             * Lateral bounds (see JumpDetector.stickLanding): every workout in the drill is one.
+             * Coached "reset every time · landing rather than speed": a held, soft one-leg
+             * landing with the arms swung wide, which skater bounds' landing rules turned down.
+             */
+            fun stickLanding(name: String?): Boolean {
+                val parts = name?.lowercase()?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() }
+                if (parts.isNullOrEmpty()) return false
+                return parts.all { "lateral bound" in it }
+            }
+
             /** True when the drill is tuck jumps (see JumpDetector.tuck). */
             fun tuck(name: String?): Boolean = name?.lowercase()?.contains("tuck") == true
         }
@@ -203,6 +224,8 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
         jumpDetector.tuck = PlyoStyle.tuck(drillName)
         jumpDetector.inPlace = PlyoStyle.inPlace(drillName)
         jumpDetector.needsClearTakeoff = PlyoStyle.needsClearTakeoff(drillName)
+        jumpDetector.sidewaysBound = PlyoStyle.sidewaysBound(drillName)
+        jumpDetector.stickLanding = PlyoStyle.stickLanding(drillName)
     }
 
     companion object {
@@ -218,6 +241,16 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
         // Movement: dynamic acceleration above this marks the athlete as moving
         private const val MOVING_THRESHOLD = 0.65f
         private const val STILL_AFTER_MS = 2_500L
+        /**
+         * PlayerLoad is added once a second, and not for a second in which the athlete was
+         * still: the strength of the acceleration varied by less than [LOAD_STILL_SD_G] and no
+         * step, rep or jump came in the last [LOAD_ACTIVE_MS]. Summed sample by sample, sensor
+         * noise alone added ~0.01 AU/s at rest (~0.5-1 AU a minute, user 2026-12-01: "AU still
+         * counts despite the athlete didn't move"); work adds 0.06-0.24 AU/s. The rep check
+         * keeps slow strength reps (a push-up's planted hand varies as little as 0.013 g).
+         */
+        private const val LOAD_STILL_SD_G = 0.03f
+        private const val LOAD_ACTIVE_MS = 5_000L
 
         // Accelerometer step detection (lateral slides, or watches without a step counter)
         private const val ACCEL_STEP_THRESHOLD = 2.3f
@@ -315,10 +348,32 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
          * lower jumps by shorter athletes.
          */
         private const val PLYO_IN_PLACE_MIN_AIR_MS = 220L
+        /**
+         * Tuck jumps (one at a time). Pilot 2026-12-01: bouncing on the toes counted as tuck
+         * jumps. Those bounces are tiny real hops, and on the wrist they can't be told apart
+         * from these athletes' lowest real tuck jumps (28 labelled real tucks vs 10 bounces:
+         * every bounce fell inside the real range on every measure; real ones flew 150-1050 ms
+         * and some took off 349 ms after a landing). The user chose the balanced trade-off: a
+         * tuck jump must be off the ground [PLYO_TUCK_MIN_AIR_MS], take-off to landing (instead
+         * of the 220 ms of other jumps in place)...
+         * Measured: 25 of 28 real count, 3 of 10 bounces pass. (300 ms / 700 ms stopped every
+         * bounce but only 20 of 28 real, 2 of 6 in a real set on 2026-12-01.)
+         */
+        private const val PLYO_TUCK_MIN_AIR_MS = 200L
+        /**
+         * ...and not take off within [PLYO_TUCK_MIN_RESET_MS] of the last jump's landing
+         * (counted or not): that's a bounce on the toes, not a tuck jump.
+         */
+        private const val PLYO_TUCK_MIN_RESET_MS = 300L
         private const val PLYO_SET_HR_RISE = 8
         private const val PLYO_HR_BASELINE_MS = 45_000L
         private const val PLYO_RESET_MIN_FLIGHT_MS = 280L
-        private const val PLYO_RESET_MAX_GAP_MS = 15_000L
+        /**
+         * Two max-effort jumps link when the next takes off within this of the last landing.
+         * 15 s lost a real tuck jump done 23.5 s after the one before (2026-12-01); every jump
+         * still passes its own checks, so 30 s only lets slower-paced real sets link.
+         */
+        private const val PLYO_RESET_MAX_GAP_MS = 30_000L
 
         // Barometer (box / depth jumps): height change from the median pressure while standing
         // before the take-off to the median after the landing. Boxes are 30-75 cm; the wrist
@@ -418,6 +473,13 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
     private val plyoRunContacts = mutableListOf<Long>()
     private var plyoRunStartHr = 0
     private var plyoRunLandingAt = 0L
+    /** Landing of the last plyometric jump the detector passed, counted or not (accelerometer time) */
+    private var plyoLastLandingAt = 0L
+    /**
+     * Tuck jumps one at a time: the movement ([JumpDetector.JumpInfo.movementStartAt]) of the
+     * last tuck jump that passed; 0 = none. Nothing else in that movement counts.
+     */
+    private var tuckMovementAt = 0L
     /** Recent heart-rate readings (clock ms, bpm), for the resting level before a plyo run. */
     private val hrHistory = ArrayDeque<Pair<Long, Int>>()
     // Plyometric jumps waiting for the barometer (in order), and a jump down off a box
@@ -430,6 +492,8 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
     private var drillJumpCandidates = 0
     private var drillStartHr = 0
     private var hasHrSensor = false
+    /** The last few seconds of raw motion, for judging a jump by its whole shape (JumpShape) */
+    private val motion = MotionBuffer()
     private val jumpDetector = JumpDetector().apply {
         log = {
             Log.d("JumpDetector", it)
@@ -655,11 +719,22 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
     private var hrNoContact = false
 
     // Totals at the start of the current drill, and that drill's heart-rate readings,
-    // for the per-drill record kept on the watch while the phone is out of range
-    private var drillStartSteps = 0
-    private var drillStartMeters = 0f
-    private var drillStartJumps = 0
-    private var drillStartReps = 0
+    // for the per-drill record kept on the watch while the phone is out of range.
+    // State, so the watch screen drops to 0 the moment a drill starts.
+    private var drillStartSteps by mutableIntStateOf(0)
+    private var drillStartMeters by mutableFloatStateOf(0f)
+    private var drillStartJumps by mutableIntStateOf(0)
+    private var drillStartReps by mutableIntStateOf(0)
+
+    /**
+     * Steps / distance / jumps / reps in the current drill only, for the watch screen. The
+     * totals above keep running for the whole session (the phone subtracts its own baseline):
+     * shown on the screen, Light jog went on from Brisk walk's steps (pilot 2026-12-01).
+     */
+    val drillSteps: Int get() = max(0, steps - drillStartSteps)
+    val drillMeters: Float get() = max(0f, meters - drillStartMeters)
+    val drillJumps: Int get() = max(0, jumps - drillStartJumps)
+    val drillReps: Int get() = max(0, reps - drillStartReps)
     private var drillStartLoad = 0f
     private var drillStartAccel = 0
     private var drillHrSum = 0L
@@ -697,6 +772,8 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
         plyoRunContacts.clear()
         plyoRunStartHr = 0
         plyoRunLandingAt = 0L
+        plyoLastLandingAt = 0L
+        tuckMovementAt = 0L
         plyoQueue.clear()
         downJump = null
         contactSumMs = 0L
@@ -804,7 +881,34 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
         fun cm(h: Float?) = h?.let { "${(it * 100).toInt()} cm" } ?: "no barometer reading"
 
         var why: String? = null
+        // From the last landing of any jump-shaped movement (one the detector turned down too):
+        // a toe bounce straight after a turned-down bounce is still a bounce
+        val sinceLanding = listOf(
+            if (plyoLastLandingAt > 0L) j.takeoffAt - plyoLastLandingAt else Long.MAX_VALUE,
+            if (j.sinceLandingMs >= 0L) j.sinceLandingMs else Long.MAX_VALUE,
+        ).min()
+        plyoLastLandingAt = j.impactAt
+        // Tuck jumps one at a time (not repeated tuck jumps): high enough to tuck, from a stand
+        val singleTuck = jumpDetector.tuck && PlyoStyle.REBOUND !in styles
+        // One tuck jump, one count. On the wrist one tuck jump is several jump-shaped movements
+        // in a row (the arm swing before it, the jump, the arms swung up again standing up out
+        // of the landing; tester 2026-12-03: 2 tuck jumps counted as 6). Once one of them has
+        // passed, the rest of that movement ([JumpDetector.SAME_MOVEMENT_MS]) is part of it.
+        if (singleTuck && tuckMovementAt != 0L && j.movementStartAt == tuckMovementAt) {
+            note("plyo_same", "Plyo: same movement as the tuck jump at $tuckMovementAt (${sinceLanding} ms after the last landing), not another jump")
+            return
+        }
+        // Tuck jumps: a trained model of the whole movement has the last word (TuckShapeModel;
+        // none yet = the rules alone)
+        val shapeModel = if (singleTuck) TuckShapeModel.MODEL else null
+        val shapeP = shapeModel?.let { m -> JumpShape.features(motion, j.takeoffAt, j.impactAt)?.let { m.pReal(it) } }
         val kind: PlyoKind? = when {
+            singleTuck && j.airMs < PLYO_TUCK_MIN_AIR_MS ->
+                { why = "low jump (${j.airMs} ms in the air): too low for a tuck jump"; null }
+            singleTuck && sinceLanding < PLYO_TUCK_MIN_RESET_MS ->
+                { why = "bounced ${sinceLanding} ms after the last landing: not a tuck jump from a stand"; null }
+            shapeModel != null && shapeP != null && shapeP < shapeModel.threshold ->
+                { why = "movement shape isn't a tuck jump (${"%.2f".format(shapeP)} < ${"%.2f".format(shapeModel.threshold)})"; null }
             // Depth jump: out of the landing of a drop off a box (no push, or a little hop off)
             j.afterDrop || (down != null && rebound && j.takeoffAt - down.impactAt == j.contactMs) -> {
                 val drop = if (j.afterDrop) dh else down?.let { heightChange(it.beforeAt, j.impactAt) }
@@ -825,7 +929,7 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
             !groundStyles -> { why = "no box: height changed ${cm(dh)}"; null }
             // Tuck jumps: the light part of the flight undersells it, so the whole time in the
             // air counts (the dip before a jump never lasts that long)
-            PlyoStyle.REBOUND !in styles && jumpDetector.inPlace && j.airMs < PLYO_IN_PLACE_MIN_AIR_MS ->
+            !singleTuck && PlyoStyle.REBOUND !in styles && jumpDetector.inPlace && j.airMs < PLYO_IN_PLACE_MIN_AIR_MS ->
                 { why = "low jump (${j.airMs} ms in the air): not a max-effort jump"; null }
             PlyoStyle.REBOUND !in styles && !jumpDetector.inPlace &&
                 (if (jumpDetector.tuck) j.airMs else j.flightMs) < PLYO_RESET_MIN_FLIGHT_MS ->
@@ -837,6 +941,7 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
             note("plyo_reject", "Plyo jump not counted: $why")
             return
         }
+        if (singleTuck) tuckMovementAt = j.movementStartAt
 
         val gap = if (plyoRunLandingAt > 0L) j.takeoffAt - plyoRunLandingAt else Long.MAX_VALUE
         val reboundLink = kind == PlyoKind.GROUND && PlyoStyle.REBOUND in styles && rebound
@@ -879,10 +984,19 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
         if (plyoRunHeld < runToCount) note("plyo_held", "Plyo run: $plyoRunHeld held ($kind)")
         if (plyoRunHeld >= runToCount) {
             note("plyo_run", "Plyo run established ($kind): $plyoRunHeld jumps, contacts $plyoRunContacts ms")
-            repeat(plyoRunHeld) { countJump(now, needHr, plyo = true) }
+            // The held jumps are already in the live total ([refreshJumps] adds them), so each
+            // leaves the held tally as it is counted: the total never shows a jump twice.
+            // (It used to count them with the tally still full and not refresh afterwards, so
+            // the total sent to the phone read up to 3 jumps too many until the next heart-rate
+            // reading; fast QA sets ended a set early with one jump more than was done.)
+            while (plyoRunHeld > 0) {
+                plyoRunHeld -= 1
+                countJump(now, needHr, plyo = true)
+            }
             plyoRunContacts.filter { it >= 0 }.forEach { noteContact(it) }
             plyoRunContacts.clear()
             plyoRunHeld = -1
+            refreshJumps()
         }
     }
 
@@ -1292,6 +1406,15 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
         private var px = 0f
         private var py = 0f
         private var pz = 0f
+        // PlayerLoad of the second under way, and how much |a| (g) varied in it
+        private var loadBucket = 0f
+        private var loadBucketFrom = 0L
+        private var loadMagSum = 0f
+        private var loadMagSq = 0f
+        private var loadN = 0
+        /** Last time a step, rep or jump was counted (sensor time) */
+        private var lastCountedAt = 0L
+        private var seenCounts = 0
         private var lastMovementAt = 0L
         private var lastStepAt = 0L
         private var lastSampleAt = 0L
@@ -1358,6 +1481,7 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
             }
 
             diagnostics?.sample(now, x, y, z, gyroX, gyroY, gyroZ, gyroAligned)
+            motion.add(now, x, y, z, gyroX, gyroY, gyroZ)
 
             // Wrist orientation: time spent in each class
             orientationSecs[orientation.ordinal] += dt
@@ -1375,14 +1499,30 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
                 accArmed = false
             }
 
-            // PlayerLoad: sum of acceleration change across all three axes (g), / 100
+            // PlayerLoad: sum of acceleration change across all three axes (g), / 100, added
+            // a second at a time unless the athlete was still (see LOAD_STILL_SD_G)
             if (hasPrev) {
                 val dx = (x - px) / GRAVITY
                 val dy = (y - py) / GRAVITY
                 val dz = (z - pz) / GRAVITY
-                playerLoad += sqrt(dx * dx + dy * dy + dz * dz) / 100f
+                loadBucket += sqrt(dx * dx + dy * dy + dz * dz) / 100f
+                val g = magnitude / GRAVITY
+                loadMagSum += g
+                loadMagSq += g * g
+                loadN += 1
             }
             px = x; py = y; pz = z; hasPrev = true
+            val counts = steps + reps + jumps
+            if (counts != seenCounts) { seenCounts = counts; lastCountedAt = now }
+            if (loadBucketFrom == 0L) loadBucketFrom = now
+            if (now - loadBucketFrom >= 1000L) {
+                val mean = if (loadN > 0) loadMagSum / loadN else 0f
+                val sd = if (loadN > 0) sqrt(max(0f, loadMagSq / loadN - mean * mean)) else 0f
+                val still = sd < LOAD_STILL_SD_G && (lastCountedAt == 0L || now - lastCountedAt > LOAD_ACTIVE_MS)
+                if (!still) playerLoad += loadBucket
+                loadBucket = 0f; loadMagSum = 0f; loadMagSq = 0f; loadN = 0
+                loadBucketFrom = now
+            }
 
             if (countSteps && isMoving) {
                 // Count once per peak: rising edge over the threshold
@@ -1427,6 +1567,7 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
         /** Paused, locked or off the wrist: movements in progress are forgotten. */
         fun notCounting() {
             hasPrev = false
+            loadBucket = 0f; loadMagSum = 0f; loadMagSq = 0f; loadN = 0; loadBucketFrom = 0L
             jumpDetector.reset()
             repPrimed = false
             accArmed = false

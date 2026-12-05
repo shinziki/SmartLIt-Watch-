@@ -48,6 +48,27 @@ class PlyoStyleTest {
     }
 
     @Test
+    fun onlySkaterBoundsGetTheSideStepCheck() {
+        assertTrue(PlyoStyle.sidewaysBound("Skater bounds"))
+        // Lateral bounds land softly on one leg and hold it (stickLanding instead)
+        assertFalse(PlyoStyle.sidewaysBound("Lateral bounds"))
+        assertTrue(PlyoStyle.stickLanding("Lateral bounds"))
+        assertFalse(PlyoStyle.stickLanding("Skater bounds"))
+        assertFalse(PlyoStyle.sidewaysBound("Skater bounds, Lateral bounds"))
+        assertFalse(PlyoStyle.stickLanding("Lateral bounds, Box jumps"))
+        // In a mix the other jumps keep their own landing rules
+        assertFalse(PlyoStyle.sidewaysBound("Skater bounds, Box jumps"))
+        assertFalse(PlyoStyle.sidewaysBound("Jump squats"))
+        assertFalse(PlyoStyle.sidewaysBound(null))
+    }
+
+    @Test
+    fun jumpSquatsMustShowAClearTakeoff() {
+        assertTrue(PlyoStyle.needsClearTakeoff("Jump squats"))
+        assertFalse(PlyoStyle.needsClearTakeoff("Tuck jumps"))
+    }
+
+    @Test
     fun bothTuckDrillsInOneSessionAllowBoth() {
         assertEquals(
             setOf(PlyoStyle.REBOUND, PlyoStyle.RESET),

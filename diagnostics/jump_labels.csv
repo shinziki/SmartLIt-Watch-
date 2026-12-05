@@ -1,0 +1,61 @@
+# Jump-shape labels, one row per jump-like movement the watch judged (see JumpShapeTrainer).
+# file: recording in this folder; takeoff_s: seconds from its first sample, as listed by
+#   JumpShapeTrainer.exportCandidates (app/build/candidates/<file>); label: real | not;
+#   drill: which model it trains (tuck); note: where the label comes from.
+# Best source: a phone video of the session, lined up with the recording by a clear jump at the start.
+file,takeoff_s,label,drill,note
+20261201-155510_plyo.csv,89.61,not,tuck,quick toe bounces (user confirmed fakes)
+20261201-155510_plyo.csv,90.26,not,tuck,quick toe bounces (user confirmed fakes)
+20261201-155510_plyo.csv,90.78,not,tuck,quick toe bounces (user confirmed fakes)
+20261201-155510_plyo.csv,91.39,not,tuck,quick toe bounces (user confirmed fakes)
+20261201-155510_plyo.csv,92.26,not,tuck,quick toe bounces (user confirmed fakes)
+20261201-155510_plyo.csv,93.53,not,tuck,quick toe bounces (user confirmed fakes)
+20261201-155510_plyo.csv,93.86,not,tuck,quick toe bounces (user confirmed fakes)
+20261201-155510_plyo.csv,94.53,not,tuck,quick toe bounces (user confirmed fakes)
+20261201-155510_plyo.csv,95.61,not,tuck,quick toe bounces (user confirmed fakes)
+20261201-155510_plyo.csv,95.86,not,tuck,quick toe bounces (user confirmed fakes)
+20261201-155510_plyo.csv,96.36,not,tuck,quick toe bounces (user confirmed fakes)
+20261201-155510_plyo.csv,96.81,not,tuck,quick toe bounces (user confirmed fakes)
+20261201-155510_plyo.csv,97.56,not,tuck,quick toe bounces (user confirmed fakes)
+20261201-155510_plyo.csv,99.19,real,tuck,slow tuck jumps (user confirmed real)
+20261201-155510_plyo.csv,101.73,real,tuck,slow tuck jumps (user confirmed real)
+20261201-155510_plyo.csv,106.19,real,tuck,slow tuck jumps (user confirmed real)
+20261201-155510_plyo.csv,108.63,real,tuck,slow tuck jumps (user confirmed real)
+20261201-155510_plyo.csv,113.85,real,tuck,slow tuck jumps (user confirmed real)
+20261201-155510_plyo.csv,121.99,real,tuck,slow tuck jumps (user confirmed real)
+20261201-155510_plyo.csv,124.44,real,tuck,slow tuck jumps (user confirmed real)
+20261202-154208_plyo.csv,66.16,real,tuck,QA set, user: all real
+20261202-154208_plyo.csv,67.02,real,tuck,QA set, user: all real
+20261202-154208_plyo.csv,68.0,real,tuck,QA set, user: all real
+20261202-154208_plyo.csv,69.49,real,tuck,QA set, user: all real
+20261202-154208_plyo.csv,70.2,real,tuck,QA set, user: all real
+20261202-154208_plyo.csv,71.33,real,tuck,QA set, user: all real
+20261202-154208_plyo.csv,72.23,real,tuck,QA set, user: all real
+20261202-154208_plyo.csv,73.02,real,tuck,QA set, user: all real
+20261202-154208_plyo.csv,76.38,real,tuck,QA set, user: all real
+20261201-162151_plyo.csv,137.59,real,tuck,the 6 attempts the user confirmed real
+20261201-162151_plyo.csv,140.59,real,tuck,the 6 attempts the user confirmed real
+20261201-162151_plyo.csv,178.33,real,tuck,the 6 attempts the user confirmed real
+20261201-162151_plyo.csv,179.64,real,tuck,the 6 attempts the user confirmed real
+20261201-162151_plyo.csv,180.4,real,tuck,the 6 attempts the user confirmed real
+20261201-162151_plyo.csv,182.48,real,tuck,the 6 attempts the user confirmed real
+20261126-144724_plyo.csv,28.65,real,tuck,pilot tuck jumps, assumed real (passed the detector)
+20261126-144724_plyo.csv,29.73,real,tuck,pilot tuck jumps, assumed real (passed the detector)
+20261126-144724_plyo.csv,105.02,real,tuck,pilot tuck jumps, assumed real (passed the detector)
+20261126-144724_plyo.csv,107.33,real,tuck,pilot tuck jumps, assumed real (passed the detector)
+20261126-144724_plyo.csv,109.66,real,tuck,pilot tuck jumps, assumed real (passed the detector)
+20261126-144724_plyo.csv,145.71,real,tuck,pilot tuck jumps, assumed real (passed the detector)
+20261126-144724_plyo.csv,153.65,real,tuck,pilot tuck jumps, assumed real (passed the detector)
+20261126-144724_plyo.csv,158.63,real,tuck,pilot tuck jumps, assumed real (passed the detector)
+20261126-144724_plyo.csv,162.3,real,tuck,pilot tuck jumps, assumed real (passed the detector)
+20261126-144724_plyo.csv,165.67,real,tuck,pilot tuck jumps, assumed real (passed the detector)
+20261126-151510_plyo.csv,8.11,real,tuck,pilot tuck jumps, assumed real (passed the detector)
+20261126-151510_plyo.csv,9.57,real,tuck,pilot tuck jumps, assumed real (passed the detector)
+20261126-151510_plyo.csv,16.02,real,tuck,pilot tuck jumps, assumed real (passed the detector)
+20261126-151510_plyo.csv,18.5,real,tuck,pilot tuck jumps, assumed real (passed the detector)
+20261126-151510_plyo.csv,46.98,real,tuck,pilot tuck jumps, assumed real (passed the detector)
+20261126-151510_plyo.csv,47.98,real,tuck,pilot tuck jumps, assumed real (passed the detector)
+20261126-151510_plyo.csv,49.13,real,tuck,pilot tuck jumps, assumed real (passed the detector)
+20261126-151510_plyo.csv,50.17,real,tuck,pilot tuck jumps, assumed real (passed the detector)
+20261126-151510_plyo.csv,53.03,real,tuck,pilot tuck jumps, assumed real (passed the detector)
+20261126-151510_plyo.csv,56.4,real,tuck,pilot tuck jumps, assumed real (passed the detector)

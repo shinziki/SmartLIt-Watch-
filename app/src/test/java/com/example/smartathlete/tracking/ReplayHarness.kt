@@ -29,7 +29,8 @@ object ReplayHarness {
 
     data class Recording(val file: File, val header: Map<String, String>, val profile: SensorProfile, val segments: List<Segment>)
 
-    fun replay(file: File): Recording {
+    /** [afterSample] sees the tracker after each replayed accelerometer sample (for live-value checks). */
+    fun replay(file: File, afterSample: (WorkoutSensorTracker) -> Unit = {}): Recording {
         val header = linkedMapOf<String, String>()
         file.useLines { lines ->
             for (l in lines) {
@@ -88,6 +89,7 @@ object ReplayHarness {
                                 t, p[2].toFloat(), p[3].toFloat(), p[4].toFloat(),
                                 p[5].toFloat(), p[6].toFloat(), p[7].toFloat(), p[8] == "1",
                             )
+                            afterSample(tracker)
                             hasData = true
                         }
                         'B' -> { val p = line.split(','); tracker.replayBarometer(p[1].toLong(), p[2].toFloat()) }

@@ -18,6 +18,7 @@ import android.content.Context
 import android.os.Build
 import android.os.ParcelUuid
 import android.util.Log
+import com.example.smartathlete.tracking.DiagnosticExport
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 
@@ -43,6 +44,8 @@ class BleGattServerManager(private val context: Context) {
         val LIVE_TELEMETRY_CHAR_UUID: UUID = UUID.fromString("0000FFB5-0000-1000-8000-00805F9B34FB")
         // Permanent ID of this watch (unlike the BLE address, it never rotates)
         val WATCH_ID_CHAR_UUID: UUID = UUID.fromString("0000FFB6-0000-1000-8000-00805F9B34FB")
+        // Debug builds only: the phone fetches the diagnostic recordings (DiagnosticExport)
+        val DIAG_CHAR_UUID: UUID = UUID.fromString("0000FFB7-0000-1000-8000-00805F9B34FB")
 
         /** Tries for an answer notification when the link is busy, and the pause between them */
         private const val NOTIFY_ATTEMPTS = 6
@@ -72,6 +75,12 @@ class BleGattServerManager(private val context: Context) {
     var onWatchUnlinkReply: ((String) -> Unit)? = null
 
     fun isPhoneConnected(): Boolean = connectedDevice != null
+
+    /**
+     * Debug builds: hands the diagnostic recordings to the phone. Set before [startServer];
+     * null (release builds) leaves the diagnostics characteristic out altogether.
+     */
+    var diagnosticExport: DiagnosticExport? = null
     private var watchUid: String = ""
 
     // Track connected device for sending notifications back
@@ -149,6 +158,14 @@ class BleGattServerManager(private val context: Context) {
                     connectedDevice = device
                     val value = latestTelemetryJson.toByteArray(StandardCharsets.UTF_8)
                     gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, value)
+                }
+                DIAG_CHAR_UUID -> {
+                    val export = diagnosticExport
+                    if (export != null) {
+                        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, export.read(offset))
+                    } else {
+                        gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
+                    }
                 }
                 else -> {
                     gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
@@ -357,6 +374,12 @@ class BleGattServerManager(private val context: Context) {
                         }
                     }
                 }
+            } else if (characteristic.uuid == DIAG_CHAR_UUID && diagnosticExport != null) {
+                // Debug builds: a recording request (LIST / OPEN / SEEK), answered on reads
+                if (responseNeeded) {
+                    gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
+                }
+                diagnosticExport?.command(value?.let { String(it, StandardCharsets.UTF_8) } ?: "")
             } else {
                 if (responseNeeded) {
                     gattServer?.sendResponse(device, requestId, BluetoothGatt.GATT_FAILURE, offset, null)
@@ -687,6 +710,16 @@ class BleGattServerManager(private val context: Context) {
                     BluetoothGattCharacteristic.PERMISSION_READ
                 )
             )
+
+            if (diagnosticExport != null) {
+                service.addCharacteristic(
+                    BluetoothGattCharacteristic(
+                        DIAG_CHAR_UUID,
+                        BluetoothGattCharacteristic.PROPERTY_READ or BluetoothGattCharacteristic.PROPERTY_WRITE,
+                        BluetoothGattCharacteristic.PERMISSION_READ or BluetoothGattCharacteristic.PERMISSION_WRITE
+                    )
+                )
+            }
 
             gattServer?.addService(service)
 

@@ -5,3 +5,7 @@ file,segment,kind,expected,attempts,note
 # Example:
 # 20261124-101500_jump.csv,,real,20,,countermovement jumps arms swinging
 # 20261124-102000_jump.csv,,fake,0,15,arm raised overhead standing still
+20261201-155510_plyo.csv,2,real,7,,Tuck jumps: ~13 quick tiptoe bounces first (fake) then 7 real tuck jumps (pilot 2026-12-01)
+20261201-155510_plyo.csv,3,fake,0,10,Skater bounds: all side slides (pilot 2026-12-01)
+20261201-162151_plyo.csv,2,real,6,,Tuck jumps: 6 real (user confirmed; 150-1009 ms in the air) (pilot 2026-12-01 16:24)
+# 20261202-144855 (QA 2026-12-02, newest rules): each drill ~10 real reps first, then fakes (user, rough). Not split per row: the segments mix real and fake.

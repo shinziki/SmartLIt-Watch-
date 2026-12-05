@@ -78,7 +78,8 @@ class ReplayAccuracyTest {
                     t.overcount += (counted - label.expected).coerceAtLeast(0)
                     reasons.forEach { (k, v) -> t.missedBecause[k] = (t.missedBecause[k] ?: 0) + v }
                 } else {
-                    t.fakeCounted += counted; t.fakeAttempts += label.attempts
+                    // The watch already shows jumps waiting for the heart rate, so they count against fakes
+                    t.fakeCounted += counted + pending; t.fakeAttempts += label.attempts
                     reasons.forEach { (k, v) -> t.fakesBlockedBy[k] = (t.fakesBlockedBy[k] ?: 0) + v }
                 }
             }

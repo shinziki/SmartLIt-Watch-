@@ -125,8 +125,18 @@ class JumpDetector {
          * ...so the push must come from the legs: the wrist is carried along by the body and
          * barely rotates (real bounds: ~1-5 rad/s on average). A push made by swinging the arm
          * spins the wrist faster.
+         *
+         * Loosened 2026-12-01 (user: lower the plyo conditions moderately, fast athletes'
+         * real reps were lost): 5 rad/s turned down real skater bounds at 5.5-7.3 rad/s, while
+         * every recorded side slide pushed at 4.7 rad/s or less.
          */
-        private const val ARM_SWING_MAX_PUSH_SPIN = 5.0f
+        private const val ARM_SWING_MAX_PUSH_SPIN = 8.0f
+        /**
+         * Tuck jumps drive the hands up to the knees, so the push spins the wrist more: real
+         * tuck jumps were turned down at 5.2-9.9 rad/s; every recorded toe bounce that got
+         * this far pushed at 4.4 rad/s or less (2026-12-01).
+         */
+        private const val TUCK_MAX_PUSH_SPIN = 10.0f
         /** Tuck jumps ([tuck]): light time the broken-up flight must hold, and its least share */
         private const val TUCK_MIN_LIGHT_MS = 60L
         private const val TUCK_MIN_LIGHT_SHARE = 0.2f
@@ -145,16 +155,139 @@ class JumpDetector {
          * none of it (0-80 ms) and a soft landing (pilot 2026-11-30). Real jumps in the pilot
          * recordings show 190-350 ms (real jump squats, 2026-11-26), fakes 0-80 ms.
          * Applied with [needsClearTakeoff].
+         *
+         * Pilot 2026-12-01: fake jump squats (the full jump movement, feet never leaving the
+         * ground) still counted: short dips at the top of the rise and the arm brake added up
+         * past 120 ms. A body in the air is weightless in one stretch, so the time must now be
+         * unbroken ([strictRunMs]), and it must go deep at least once
+         * ([IN_PLACE_MAX_FLIGHT_MIN]): feet still on the ground carry some weight. Every real
+         * jump squat / squat jump recorded (2026-11-24, 2026-11-26) held one unbroken stretch
+         * of 190-350 ms reaching 0.01-0.34 g.
+         *
+         * Loosened 2026-12-01 to 140 ms (user: lower the conditions moderately, fast
+         * athletes' real reps were lost): a 2026-12-01 set had jumps at 140 and 149 ms (one
+         * reaching 0.11 g, 390 ms up). 120 ms also passed low 170-270 ms hops in the 2026-11-30
+         * fake-test sessions; real jump squats never flew under 260 ms.
          */
-        private const val IN_PLACE_MIN_WEIGHTLESS_MS = 120f
+        //
+        // QA 2026-12-02 (all real jump squats): 13 real ones were weightless only 30-110 ms in
+        // one go. 110 ms would count 2 more of them but also 3 more of the 12 recorded
+        // feet-down fakes, so it stays at 140 ms.
+        private const val IN_PLACE_MIN_WEIGHTLESS_MS = 140f
+        /**
+         * Jump squats with a clear flight (this long weightless in one go) aren't held to the
+         * push length: real ones out of a deep squat measured pushes of only 30-60 ms while
+         * flying 180-200 ms (QA 2026-12-02). Replayed: real 7 -> 9 of 25 (QA 15:42) and 5 -> 7
+         * of 13 (QA 14:48); the feet-down fakes 2 -> 3 of 12.
+         */
+        private const val CLEAR_TAKEOFF_EXCUSES_PUSH_MS = 150f
+        /** ...and the flight must dip below this (~0.45 g) at least once */
+        private const val IN_PLACE_MAX_FLIGHT_MIN = 4.4f
+        /**
+         * Skater / lateral bounds ([sidewaysBound]) are never truly weightless at the wrist (the
+         * arms keep swinging), so they were judged on a loose "light" flight that stepping from
+         * one foot to the other also shows (pilot 2026-12-01: side-to-side steps without leaving
+         * the ground counted). In 88 real bounds recorded 2026-11-24 a bound had either a truly
+         * weightless moment ([SIDEWAYS_CLEAR_MS] under ~0.6 g) or a hard landing from the fall
+         * (2.45-11 g; one at 2.1 g). Without the first, the foot strike must reach
+         * [SIDEWAYS_STEP_LANDING]: a step lands from no height. Set under the 2.1 g real one:
+         * losing a bound in a run of rebounds also loses the run's held bounds around it.
+         */
+        //
+        // Pilot 2026-12-01 (watch recording 20261201-155510, all side slides): sliding the feet
+        // with the arms swinging still went briefly weightless (up to 210 ms) and landed at
+        // 2.1-4.7 g, like the gentler real bounds. The user chose the middle trade-off: one
+        // unbroken weightless stretch of [SIDEWAYS_CLEAR_MS], or a landing of
+        // [SIDEWAYS_STEP_LANDING]. On the recordings: 73 of 84 real bounds pass, 6 of 10 slides
+        // are stopped. Stricter (4.8 g / 220 ms) stopped every slide but only 51 of 84 real.
+        // Loosened 2026-12-01 to 130 ms / 2.8 g (user: lower the conditions moderately): real
+        // bounds were turned down at 130-140 ms and 2.8-3.0 g; the recorded slides that were
+        // stopped reached at most 120 ms and 2.7 g, so they still are.
+        private const val SIDEWAYS_CLEAR_MS = 130f
+        private const val SIDEWAYS_STEP_LANDING = 27.5f // ~2.8 g
         /**
          * Tuck jumps: hands meeting the knees in the air jolt the wrist to ~1.4-1.8 g. That's
          * still the flight; only a harder reading (a foot strike: 2.2-10 g recorded) lands it.
          */
         private const val TUCK_IN_AIR_MAX = 17.6f
+        /**
+         * Pilot 2026-12-01: rising onto the toes (feet never leaving the ground) counted as tuck
+         * jumps: the loose tuck flight (light under ~0.9 g) and a heel drop onto the ground
+         * pass. Feet on the ground keep the wrist from ever going truly light, so a tuck jump
+         * that never reads under [TUCK_GROUNDED_MIN] (~0.55 g) must stay off the ground, take-off
+         * to impact, for at least [TUCK_GROUNDED_MIN_AIR_MS]. Real tuck jumps recorded
+         * 2026-11-26 dipped to 0.15-0.47 g, or (three of them) stayed at 0.61-0.77 g but flew
+         * 340-600 ms.
+         */
+        private const val TUCK_GROUNDED_MIN = 5.4f
+        private const val TUCK_GROUNDED_MIN_AIR_MS = 300L
+        /**
+         * Tuck jumps: the push must be able to launch the flight. Tester 2026-12-03: raising
+         * the arms alone (feet down) counted as tuck jumps. The tuck flight is loose (light
+         * under ~0.9 g, readings to ~1.8 g inside it, see [TUCK_IN_AIR_MAX]), so an arm swung
+         * up and brought down gives push, "flight" and a braked "landing". What it can't give
+         * is the push a body needs to stay up that long: the arm's own drive is short and weak
+         * (the recorded arm swing before a jump, 2026-12-02 16:09 at 56.7 s: 0.9 m/s for a
+         * 570 ms "flight", 0.33 of what it needs). A tuck jump's push must reach this share of
+         * g·flight/2. Legs pushing the body, with the arms driving on top, give more: labelled
+         * real tuck jumps 1.2-17×, except 3 below 0.8 (two only "assumed real", one with a
+         * clear flight, see [TUCK_CLEAR_RUN_MS]).
+         */
+        private const val TUCK_MIN_PUSH_RATIO = 0.8f
+        /**
+         * ...unless the flight itself shows the body was in the air: weightless (< ~0.6 g)
+         * this long in one go. The arms stretch the loose tuck flight window around a real
+         * flight, so its push can look too small: a real slow tuck jump (2026-12-01 106.2 s)
+         * pushed 0.7 of a 320 ms window but was weightless 260 ms in one go; tuck jumps of the
+         * 2026-12-01 16:51 set pushed 0.3-0.8 of 660-900 ms windows with 150-180 ms weightless.
+         * The recorded arm swing (2026-12-02 56.7 s) was weightless 100 ms at most.
+         */
+        private const val TUCK_CLEAR_RUN_MS = 150f
+        /**
+         * Lift-off, every plyometric jump (user 2026-12-01: "all plyo has another condition to
+         * confirm the ground lift-off actually happened"). The body in the air makes the wrist
+         * truly weightless: at least [PLYO_LIFTOFF_MS] in one go, dipping below
+         * [PLYO_LIFTOFF_MIN] (~0.5 g). Where the arms hide that, the drill's own proof of a
+         * flight stands in: tuck jumps [TUCK_GROUNDED_MIN_AIR_MS] up (hands to the knees),
+         * skater / lateral bounds a landing of [SIDEWAYS_LIFTOFF_LANDING] (arms swinging
+         * across). Jump squats need more ([IN_PLACE_MIN_WEIGHTLESS_MS]). Tuck jumps' weightless
+         * moment is cut short by the hands meeting the knees (real ones: 0.12 g for only 60 ms),
+         * so it may be as short as [TUCK_LIFTOFF_MS]; the dip below ~0.5 g is what shows it.
+         * Measured on the recordings: real single-leg hops 17/17, jump squats 20/20, tuck jumps
+         * (incl. the fast 2026-12-01 set) all, skater bounds 75/80 still pass; 1 of 4 slides
+         * that got through before is stopped.
+         */
+        private const val PLYO_LIFTOFF_MS = 80f
+        private const val TUCK_LIFTOFF_MS = 30f
+        private const val PLYO_LIFTOFF_MIN = 4.9f // ~0.5 g
+        /** Skater / lateral bound with no weightless moment: a landing from real height (~4.0 g) */
+        private const val SIDEWAYS_LIFTOFF_LANDING = 39.2f
         /** ...over the last this-long of the push (the drive into take-off) */
         private const val PUSH_SPIN_WINDOW_MS = 150L
         private const val REFRACTORY_MS = 350L
+        /**
+         * Jump-shaped movements that take off within this of the last one's landing are one
+         * movement ([JumpInfo.movementStartAt]). One tuck jump is several of them on the wrist
+         * (tester 2026-12-03: 2 tuck jumps counted as 6): the arm swing before the jump, the
+         * jump, and the arms swung up again while standing up out of the landing, whose "push"
+         * is the landing itself. Recorded 2026-12-02 16:09: a jump at 58.6 s, then two more
+         * counted at 59.4 and 60.2 s, each 330-370 ms after the landing before it.
+         * A new tuck jump has to absorb the landing and push off again, which real ones
+         * recorded did 380 ms+ after landing, except where the flight itself shows a jump
+         * ([NEW_JUMP_RUN_MS], [NEW_JUMP_LANDING]).
+         */
+        const val SAME_MOVEMENT_MS = 400L
+        /**
+         * ...a flight that shows a jump on its own starts a movement of its own however soon it
+         * follows: weightless this long in one go, reaching under [NEW_JUMP_MIN] (~0.3 g), or a
+         * foot strike of [NEW_JUMP_LANDING] (~4 g). Real rebound tuck jumps 349-380 ms after a
+         * landing (2026-12-01 179.6 / 180.4 s, 2026-12-02 73.0 s): 120 ms down to 0.09 g, a
+         * 9.2 g strike, 160 ms down to 0.19 g. The arms swung up standing up out of a landing
+         * (2026-12-02 59.4 / 60.2 s): 30-80 ms weightless, landing 2.2-3.4 g.
+         */
+        private const val NEW_JUMP_RUN_MS = 100f
+        private const val NEW_JUMP_MIN = 2.9f
+        private const val NEW_JUMP_LANDING = 39.2f
 
         // Plyometric mode (see the class comment)
         /** Shortest real ground contact between two rebounds */
@@ -202,6 +335,8 @@ class JumpDetector {
     /** Longest unbroken stretch of the flight under [FREEFALL] (ms), and the one under way */
     private var strictRunMs = 0f
     private var strictRunNow = 0f
+    /** Lowest reading of the flight (m/s²) */
+    private var flightMinMag = 0f
     private var spinSum = 0f
     /** Total wrist turn during the flight (rad), from gyroscope speed × time */
     private var turn = 0f
@@ -235,6 +370,8 @@ class JumpDetector {
     private var dropTakeoffAt = 0L
     /** Contact before the take-off of the flight being watched; -1 = not straight after a jump */
     private var flightContactMs = -1L
+    /** Take-off of the flight being watched minus the last judged landing, counted or not; -1 = none */
+    private var flightSinceLandingMs = -1L
     /** The flight being watched took off straight out of a drop's landing */
     private var flightAfterDrop = false
     private var flightDropTakeoffAt = 0L
@@ -242,6 +379,10 @@ class JumpDetector {
     private var lastGapAt = 0L
     /** The flight being watched took off with missing readings in its push-off window */
     private var flightAfterGap = false
+    /** Take-off of the first jump-shaped movement in the chain the last judged landing ended ([SAME_MOVEMENT_MS]) */
+    private var movementStartAt = 0L
+    /** ...and of the chain the flight being watched belongs to */
+    private var flightMovementStartAt = 0L
 
     /** Stricter checks for plyometric rebounds (see the class comment). */
     var plyometric = false
@@ -276,6 +417,20 @@ class JumpDetector {
      * isn't counted. Not tuck or star jumps: hands to knees / arms flung out break up the flight.
      */
     var needsClearTakeoff = false
+    /**
+     * Skater and lateral bounds (with [armSwing]): without a truly weightless moment the
+     * landing must be a hard foot strike, see [SIDEWAYS_STEP_LANDING].
+     */
+    var sidewaysBound = false
+    /**
+     * Lateral bounds (with [armSwing]): bounded for distance and landed softly on one leg,
+     * held, then reset. The wrist rarely reads weightless (arms swung wide: lowest 0.55-0.75 g)
+     * and the stuck landing is soft (1.5-2.9 g), so the lift-off check would turn real ones
+     * down: QA 2026-12-02, 0 of ~9 real lateral bounds counted, while the fakes stamped down
+     * at 4.7-4.8 g and passed it anyway. The user chose real reps counting first: these keep
+     * the base checks (leg push, foot strike, absorption, wrist spin, run, heart rate) only.
+     */
+    var stickLanding = false
 
     // "In the air" levels and shortest flight for the current drill
     private val light: Float get() = if (armSwing) ARM_SWING_LIGHT else FREEFALL
@@ -299,6 +454,18 @@ class JumpDetector {
         val softLanding: Boolean,
         val afterDrop: Boolean,
         val beforeAt: Long,
+        /**
+         * Take-off minus the last landing of any jump-shaped movement, counted or turned down
+         * (-1 = none yet). A bounce straight out of a turned-down one is still a bounce.
+         */
+        val sinceLandingMs: Long = -1L,
+        /**
+         * Take-off of the first jump-shaped movement (counted or turned down) of the chain this
+         * one belongs to: each took off within [SAME_MOVEMENT_MS] of the landing before it, and
+         * its flight didn't show a jump on its own.
+         * Equal = one movement (e.g. the arm swing, the tuck jump and standing up out of it).
+         */
+        val movementStartAt: Long = takeoffAt,
     ) {
         /** Take-off to landing impact: the whole time in the air, light readings or not. */
         val airMs: Long get() = impactAt - takeoffAt
@@ -331,13 +498,18 @@ class JumpDetector {
         lastLandingWasDrop = false
         flightContactMs = -1L
         flightAfterDrop = false
+        movementStartAt = 0L
+        flightMovementStartAt = 0L
         lastJump = null
     }
 
     /** Take-off: note the ground contact since the last counted jump's (or drop's) landing. */
-    private fun takeOff(now: Long, spin: Float) {
+    private fun takeOff(now: Long, spin: Float, magnitude: Float) {
+        flightMinMag = magnitude
         val fromLanding = (lastLandingWasJump || lastLandingWasDrop) && lastLandingAt > 0L
         flightContactMs = if (fromLanding) now - lastLandingAt else -1L
+        flightSinceLandingMs = if (lastLandingAt > 0L) now - lastLandingAt else -1L
+        flightMovementStartAt = if (lastLandingAt > 0L && now - lastLandingAt < SAME_MOVEMENT_MS) movementStartAt else now
         flightAfterDrop = lastLandingWasDrop && flightContactMs in 0L..PLYO_REBOUND_MAX_CONTACT_MS
         flightDropTakeoffAt = if (flightAfterDrop) dropTakeoffAt else 0L
         flightAfterGap = lastGapAt > 0L && now - lastGapAt <= PUSH_WINDOW_MS
@@ -390,7 +562,7 @@ class JumpDetector {
                 val refractory = if (plyometric) 0L else REFRACTORY_MS
                 if (magnitude < light && now - lastJumpAt > refractory) {
                     // Take-off: how much speed did the push give, and for how long?
-                    takeOff(now, spin)
+                    takeOff(now, spin, magnitude)
                 }
             }
             Phase.FLIGHT -> {
@@ -398,6 +570,7 @@ class JumpDetector {
                 when {
                     magnitude < lightSoft && now - flightStart <= MAX_FLIGHT_MS -> {
                         flightSamples++
+                        if (magnitude < flightMinMag) flightMinMag = magnitude
                         spinSum += spin
                         turn += spin * dt
                         if (magnitude < FREEFALL) {
@@ -445,7 +618,7 @@ class JumpDetector {
                     // "landing" was really a push): decide on what was seen, then take off
                     jumped = judge()
                     if (jumped) lastJumpAt = now
-                    takeOff(now, spin)
+                    takeOff(now, spin, magnitude)
                     remember(magnitude, now, spin)
                     return jumped
                 }
@@ -480,6 +653,11 @@ class JumpDetector {
         lastLandingWasDrop = verdict == Verdict.DROP
         if (verdict == Verdict.DROP) dropTakeoffAt = flightStart
         lastLandingAt = impactAt
+        // A flight that shows a jump on its own is a new movement, however soon it came
+        if ((strictRunMs >= NEW_JUMP_RUN_MS && flightMinMag < NEW_JUMP_MIN) || landingPeak >= NEW_JUMP_LANDING) {
+            flightMovementStartAt = flightStart
+        }
+        movementStartAt = flightMovementStartAt
         if (ok) {
             lastJump = JumpInfo(
                 takeoffAt = flightStart,
@@ -489,13 +667,15 @@ class JumpDetector {
                 softLanding = soft,
                 afterDrop = flightAfterDrop,
                 beforeAt = if (flightAfterDrop) flightDropTakeoffAt else flightStart,
+                sinceLandingMs = flightSinceLandingMs,
+                movementStartAt = flightMovementStartAt,
             )
         }
         log?.invoke(
             (if (plyometric) "[plyo contact=${flightContactMs}ms rise=${landingRiseMs()}ms" +
                 (if (soft) " soft" else "") + (if (flightAfterDrop) " after-drop" else "") + "] " else "") +
-            "flight=${flightMs}ms light=${weightlessSamples}/${flightSamples} push=${"%.2f".format(pushSpeed)}m/s " +
-                "${pushMs}ms${if (armSwing) " pushSpin=${"%.1f".format(pushSpin)} strict=$strictSamples" else ""} strictMs=${strictMs.toInt()} strictRun=${strictRunMs.toInt()} land=${"%.1f".format(landingPeak / G)}g absorb=${absorbMs}ms " +
+            "t0=$flightStart at=$impactAt flight=${flightMs}ms air=${impactAt - flightStart}ms light=${weightlessSamples}/${flightSamples} push=${"%.2f".format(pushSpeed)}m/s " +
+                "${pushMs}ms${if (armSwing) " pushSpin=${"%.1f".format(pushSpin)} strict=$strictSamples" else ""} strictMs=${strictMs.toInt()} strictRun=${strictRunMs.toInt()} min=${"%.2f".format(flightMinMag / G)}g land=${"%.1f".format(landingPeak / G)}g absorb=${absorbMs}ms " +
                 "spin=${"%.1f".format(spinSum / max(1, flightSamples))} turn=${"%.2f".format(turn)} -> " +
                 when (verdict) {
                     Verdict.JUMP -> "JUMP"
@@ -537,14 +717,31 @@ class JumpDetector {
         val minPushMs = if (rebound) PLYO_REBOUND_MIN_PUSH_MS else if (inPlace) IN_PLACE_MIN_PUSH_MS else MIN_PUSH_MS
         soft = plyometric && allowSoftLanding && landingPeak < LANDING_PEAK && landingPeak >= BOX_LANDING_PEAK
         val why = when {
-            pushMs < minPushMs -> "push only ${pushMs}ms (arm flick, not legs)"
+            pushMs < minPushMs && !(needsClearTakeoff && strictRunMs >= CLEAR_TAKEOFF_EXCUSES_PUSH_MS) ->
+                "push only ${pushMs}ms (arm flick, not legs)"
             // A jump in place must really leave the ground (tuck jumps are judged on their own rules)
-            needsClearTakeoff && strictMs < IN_PLACE_MIN_WEIGHTLESS_MS ->
-                "weightless only ${strictMs.toInt()}ms (didn't leave the ground)"
+            needsClearTakeoff && strictRunMs < IN_PLACE_MIN_WEIGHTLESS_MS ->
+                "weightless only ${strictRunMs.toInt()}ms in one go (didn't leave the ground)"
+            needsClearTakeoff && flightMinMag > IN_PLACE_MAX_FLIGHT_MIN ->
+                "never weightless, lowest ${"%.2f".format(flightMinMag / G)}g (feet still on the ground)"
+            // Every plyometric jump: the feet must be seen to leave the ground
+            plyometric && !liftOffShown() ->
+                "no lift-off seen (weightless ${strictRunMs.toInt()}ms in one go, lowest ${"%.2f".format(flightMinMag / G)}g" +
+                    (if (tuck) ", ${impactAt - flightStart}ms up" else "") +
+                    (if (sidewaysBound) ", ${"%.1f".format(landingPeak / G)}g landing" else "") + ")"
+            // Tuck jumps: never light and barely off the ground = up on the toes
+            tuck && flightMinMag > TUCK_GROUNDED_MIN && impactAt - flightStart < TUCK_GROUNDED_MIN_AIR_MS ->
+                "never weightless (lowest ${"%.2f".format(flightMinMag / G)}g) and ${impactAt - flightStart}ms up (rose onto the toes)"
+            // Tuck jumps: an arm swung up and down has the shape but not the push (see TUCK_MIN_PUSH_RATIO)
+            tuck && strictRunMs < TUCK_CLEAR_RUN_MS && pushRatio() < TUCK_MIN_PUSH_RATIO ->
+                "push ${"%.2f".format(pushSpeed)} m/s can't launch a ${flightMs}ms flight (${"%.2f".format(pushRatio())} of it: arms, not legs)"
+            // Skater / lateral bounds: no weightless moment and a landing from no height = a step
+            sidewaysBound && strictRunMs < SIDEWAYS_CLEAR_MS && landingPeak < SIDEWAYS_STEP_LANDING ->
+                "no clear flight (${strictRunMs.toInt()}ms weightless in one go) and a ${"%.1f".format(landingPeak / G)}g landing (stepped across, didn't bound)"
             // Arm-swing drills accept a looser flight; when the flight wasn't truly weightless
             // (as a jump in place must be), the push must be the legs'. Bounds toward the
             // watch side drive that arm hard at the push but then fly cleanly.
-            armSwing && !strictFlight() && pushSpin > ARM_SWING_MAX_PUSH_SPIN ->
+            armSwing && !strictFlight() && pushSpin > (if (tuck) TUCK_MAX_PUSH_SPIN else ARM_SWING_MAX_PUSH_SPIN) ->
                 "push spun the wrist ${"%.1f".format(pushSpin)} rad/s (arm, not legs)"
             else -> landingProblem(spin)
         }
@@ -566,6 +763,20 @@ class JumpDetector {
     private fun strictFlight(): Boolean =
         (flightMs >= MIN_FLIGHT_MS && strictSamples.toFloat() / max(1, flightSamples) >= MIN_WEIGHTLESS_SHARE) ||
             strictMs >= MIN_FLIGHT_MS
+
+    /** The feet left the ground (see [PLYO_LIFTOFF_MS]): a weightless stretch, or the drill's own proof. */
+    private fun liftOffShown(): Boolean =
+        stickLanding ||
+        // Skater bounds: their own side-step rule ([SIDEWAYS_CLEAR_MS] / [SIDEWAYS_STEP_LANDING])
+        // is the lift-off check. The general one turned down 12 of ~24 real bounds (QA
+        // 2026-12-02, all real) and stopped only 1 recorded slide.
+        sidewaysBound ||
+        (strictRunMs >= (if (tuck) TUCK_LIFTOFF_MS else PLYO_LIFTOFF_MS) && flightMinMag < PLYO_LIFTOFF_MIN) ||
+            (tuck && impactAt - flightStart >= TUCK_GROUNDED_MIN_AIR_MS) ||
+            (sidewaysBound && landingPeak >= SIDEWAYS_LIFTOFF_LANDING)
+
+    /** Push speed vs the take-off speed the flight needs (g·t/2). */
+    private fun pushRatio(): Float = pushSpeed / (G * (flightMs / 1000f) / 2f)
 
     /** Truly weightless (< ~0.6 g) for at least [MIN_FLIGHT_MS] in all: a real flight. */
     private fun clearFlight(): Boolean = strictMs >= MIN_FLIGHT_MS

@@ -63,6 +63,7 @@ import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
 import androidx.wear.compose.material3.TimeText
 import com.example.smartathlete.ble.BleGattServerManager
+import com.example.smartathlete.tracking.DiagnosticExport
 import com.example.smartathlete.tracking.DiagnosticRecorder
 import com.example.smartathlete.tracking.DrillRecordStore
 import com.example.smartathlete.tracking.SensorProfile
@@ -110,6 +111,12 @@ class SetProgress {
     var restIsSet by mutableStateOf(false)
     /** "SET DONE" taps in this drill (sets the watch can't count): each is one full set */
     var taps by mutableIntStateOf(0)
+    /**
+     * Reps done past the last set's target when it closed: they belong to the next set. A fast
+     * athlete's count can pass the target by one or two before the set is seen to close (QA
+     * 2026-12-01: a set of 10 ended at 11, and the 11th rep was lost from the next set).
+     */
+    var carry = 0
 
     fun reset(index: Int) {
         drillIndex = index
@@ -117,6 +124,19 @@ class SetProgress {
         base = 0
         restIsSet = false
         taps = 0
+        carry = 0
+    }
+
+    /** The set closes at exactly [repsPerSet]; reps already past it ([count]) carry over. */
+    fun closeSet(count: Int, repsPerSet: Int) {
+        carry = if (repsPerSet > 0) (count - base - repsPerSet).coerceIn(0, repsPerSet - 1) else 0
+        base = count - carry
+    }
+
+    /** The next set starts after a rest: reps done during the rest don't count, the carry does. */
+    fun startNextSet(count: Int) {
+        base = count - carry
+        carry = 0
     }
 }
 
@@ -379,6 +399,10 @@ data class WorkoutCommand(
     val metrics: Set<String>
 )
 
+/** The running session, as debug recordings name it (null between sessions) */
+fun diagnosticSessionTag(session: ActiveSessionData?): DiagnosticRecorder.SessionTag? =
+    session?.let { DiagnosticRecorder.SessionTag(it.sid, it.title) }
+
 fun parseWorkoutCommand(cmd: String): WorkoutCommand? = try {
     val json = JSONObject(cmd.substring(cmd.indexOf('{')))
     val category = json.optString("c").takeIf { it.isNotBlank() }
@@ -632,6 +656,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private lateinit var bleManager: BleGattServerManager
+    private var diagnosticRecorder: DiagnosticRecorder? = null
 
     // ─── Screen & battery ───
     // The screen follows the watch's own sleep timeout, except while a session (or a
@@ -814,6 +839,10 @@ class MainActivity : ComponentActivity() {
 
         // Screen stays on only while needed (see setKeepScreenOn in setContent)
         bleManager = BleGattServerManager(this)
+        // Debug builds: raw sensor recordings for accuracy testing, which the phone can fetch
+        // once a session is over (both null in release builds)
+        diagnosticRecorder = DiagnosticRecorder.forDebugBuild(this)
+        bleManager.diagnosticExport = diagnosticRecorder?.let { DiagnosticExport(it) }
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
 
         checkAndRequestPermissions()
@@ -899,7 +928,7 @@ class MainActivity : ComponentActivity() {
             // Debug builds also record raw sensor data of jump / plyo / strength drills for
             // accuracy testing (null in release builds)
             val tracker = remember {
-                WorkoutSensorTracker(sensorManager).apply { diagnostics = DiagnosticRecorder.forDebugBuild(context) }
+                WorkoutSensorTracker(sensorManager).apply { diagnostics = diagnosticRecorder }
             }
             val isTracking = activeSessionState != null && !isCountdownActive
 
@@ -1211,11 +1240,15 @@ class MainActivity : ComponentActivity() {
 
             // Switch sensors whenever the workout's profile changes; totals carry over
             DisposableEffect(isTracking, currentProfile, heartRateAllowed) {
+                // Debug recordings are tagged with their session (set before the file starts)
+                diagnosticRecorder?.session = diagnosticSessionTag(activeSessionState)
                 if (isTracking) tracker.start(currentProfile)
                 onDispose { tracker.stop() }
             }
 
             SideEffect {
+                // While set, the phone can't fetch any recording: only once the session is over
+                diagnosticRecorder?.session = diagnosticSessionTag(activeSessionState)
                 tracker.paused = isSessionPaused
                 // Push-ups, sit-ups, jumping jacks… each move the wrist differently
                 tracker.setDrillName(
@@ -1494,6 +1527,9 @@ class MainActivity : ComponentActivity() {
                     bleManager.sendLiveTelemetry(tracker.telemetryJson(elapsedSeconds, isSessionPaused, currentDrillIndex, activeSessionState?.sid, drillSecs = drillSeconds, setsDone = if (setProgress.drillIndex == currentDrillIndex) setProgress.done else -1, setTaps = if (setProgress.drillIndex == currentDrillIndex) setProgress.taps else -1))
                     if (sessionClock.lastTickAt == 0L) sessionClock.lastTickAt = SystemClock.elapsedRealtime()
                     var lastSentAt = 0L
+                    // Totals in the last update sent (a change is sent straight away)
+                    var sentJumps = tracker.jumps
+                    var sentReps = tracker.reps
 
                     while (true) {
                         delay(TICK_MS)
@@ -1532,9 +1568,22 @@ class MainActivity : ComponentActivity() {
                             sessionClock.restCarryMs = 0L
                         }
 
-                        // The checks and the phone update run once a second
-                        if (now - lastSentAt < 1000L && !restTick) continue
+                        // The checks and the phone update run once a second...
+                        if (now - lastSentAt < 1000L && !restTick) {
+                            // ...but each new rep / jump reaches the phone as it happens, one at a
+                            // time (this tick is 250 ms; reps are further apart). Sent only once a
+                            // second, a fast athlete's two reps arrived together and the phone's
+                            // set passed its target (QA 2026-12-01).
+                            if (tracker.jumps != sentJumps || tracker.reps != sentReps) {
+                                sentJumps = tracker.jumps
+                                sentReps = tracker.reps
+                                bleManager.sendLiveTelemetry(tracker.telemetryJson(elapsedSeconds, isSessionPaused, currentDrillIndex, activeSessionState?.sid, drillSecs = drillSeconds, setsDone = if (setProgress.drillIndex == currentDrillIndex) setProgress.done else -1, setTaps = if (setProgress.drillIndex == currentDrillIndex) setProgress.taps else -1))
+                            }
+                            continue
+                        }
                         lastSentAt = now
+                        sentJumps = tracker.jumps
+                        sentReps = tracker.reps
                         if (!phoneConnected) drillTrack.hadGap = true
 
                         val sess = activeSessionState
@@ -1576,7 +1625,7 @@ class MainActivity : ComponentActivity() {
                                 if (setProgress.restIsSet) {
                                     // Rest between sets over: the next set of the same drill
                                     setProgress.restIsSet = false
-                                    setProgress.base = currentDrillCount()
+                                    setProgress.startNextSet(currentDrillCount())
                                 } else {
                                     currentDrillIndex += 1
                                 }
@@ -1594,7 +1643,7 @@ class MainActivity : ComponentActivity() {
                                 val count = currentDrillCount()
                                 if (count - setProgress.base >= drill.repsPerSet) {
                                     setProgress.done += 1
-                                    setProgress.base = count
+                                    setProgress.closeSet(count, drill.repsPerSet)
                                     if (setProgress.done >= drill.sets) {
                                         setsFinishedDrill = true
                                     } else if (drill.setRestSeconds > 0) {
@@ -1811,7 +1860,8 @@ class MainActivity : ComponentActivity() {
                                         setProgress.done = it
                                         if (setProgress.taps < it) setProgress.taps = it
                                     }
-                                    setProgress.base = currentDrillCount()
+                                    // Reps already past the set's target count toward the next one
+                                    setProgress.closeSet(currentDrillCount(), activeSessionState?.drills?.getOrNull(currentDrillIndex)?.repsPerSet ?: 0)
                                     triggerHapticVibration(context)
                                     return@runOnUiThread
                                 }
@@ -1824,6 +1874,8 @@ class MainActivity : ComponentActivity() {
                                     val setsDone = if (parts.getOrNull(2) == "SET") parts.getOrNull(3)?.toIntOrNull() else null
                                     setProgress.restIsSet = setsDone != null
                                     if (setsDone != null) {
+                                        // The set closes now (not again on a resend): reps past its target carry over
+                                        if (!alreadyResting) setProgress.closeSet(currentDrillCount(), activeSessionState?.drills?.getOrNull(currentDrillIndex)?.repsPerSet ?: 0)
                                         setProgress.done = setsDone
                                         if (setProgress.taps < setsDone) setProgress.taps = setsDone
                                     }
@@ -1838,7 +1890,7 @@ class MainActivity : ComponentActivity() {
                                         // After a rest between sets, the next set counts from here
                                         if (setProgress.restIsSet) {
                                             setProgress.restIsSet = false
-                                            setProgress.base = currentDrillCount()
+                                            setProgress.startNextSet(currentDrillCount())
                                         }
                                         isSessionPaused = false
                                         restRemaining = 0
@@ -1977,7 +2029,7 @@ class MainActivity : ComponentActivity() {
                         onSkipSetRest = {
                             // Next set now (the phone, seeing the watch running, ends its rest too)
                             setProgress.restIsSet = false
-                            setProgress.base = currentDrillCount()
+                            setProgress.startNextSet(currentDrillCount())
                             restRemaining = 0
                             isSessionPaused = false
                         },
@@ -2636,11 +2688,12 @@ fun ActiveSessionTrackingScreen(
                             horizontalArrangement = Arrangement.SpaceAround,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            if (showMovement("steps")) MetricCell("${tracker.steps}", "STEPS", emeraldGreen)
-                            if (showMovement("distance")) MetricCell("${tracker.meters.toInt()}m", "DISTANCE", Color(0xFF38BDF8))
-                            if (show("reps") && tracker.profile.countReps) MetricCell("${tracker.reps}", "REPS", Color(0xFFFB923C))
+                            // This drill's counts only: each drill starts again from 0
+                            if (showMovement("steps")) MetricCell("${tracker.drillSteps}", "STEPS", emeraldGreen)
+                            if (showMovement("distance")) MetricCell("${tracker.drillMeters.toInt()}m", "DISTANCE", Color(0xFF38BDF8))
+                            if (show("reps") && tracker.profile.countReps) MetricCell("${tracker.drillReps}", "REPS", Color(0xFFFB923C))
                             // Jumps are counted here on the watch (not the phone)
-                            if (show("jumps") && tracker.profile.detectJumps) MetricCell("${tracker.jumps}", "JUMPS", Color(0xFFC084FC))
+                            if (show("jumps") && tracker.profile.detectJumps) MetricCell("${tracker.drillJumps}", "JUMPS", Color(0xFFC084FC))
                             // Plyometrics: average ground contact of the counted rebounds (lower = more reactive)
                             if (show("jumps") && tracker.profile.plyometric) MetricCell(
                                 tracker.groundContactMs.let { if (it > 0) "$it" else "--" }, "CONTACT ms", Color(0xFFF472B6)
