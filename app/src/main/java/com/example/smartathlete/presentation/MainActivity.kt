@@ -347,6 +347,12 @@ private const val PHONE_GONE_MS = 10_000L
 private const val OFF_WRIST_LOCK_MS = 2_000L
 /** The off-body sensor reads "off" this long even though a pulse is still felt: locked anyway. */
 private const val OFF_WRIST_LOCK_SENSOR_ONLY_MS = 10_000L
+/**
+ * The lock times above count from the last landing jolt (see WorkoutSensorTracker.WORN_JOLT):
+ * a snug watch still read "off" with no pulse for 2 s during tuck jumps and locked (user,
+ * 2026-12-07). Off this long without a break locks anyway, jolts or not.
+ */
+private const val OFF_WRIST_LOCK_MAX_MS = 30_000L
 /** Shorter "off" readings with the pulse felt throughout aren't a removal at all. */
 private const val WRIST_BLIP_SENSOR_ONLY_MS = 3_000L
 /** Waiting to start: the off-body sensor reads "off" this long before the hand-over is dropped. */
@@ -1279,12 +1285,14 @@ class MainActivity : ComponentActivity() {
                         sessionClock.pulseLostWhileOff = false
                     }
                     val offFor = now - sessionClock.offWristSince
+                    // Counted from the last landing jolt: still jumping = still on the wrist
+                    val quietFor = now - maxOf(sessionClock.offWristSince, tracker.lastJoltAt)
                     val pulseFelt = tracker.pulseStillFelt()
                     if (!pulseFelt) sessionClock.pulseLostWhileOff = true
-                    val takenOff = if (tracker.hasOffBodySensor) {
-                        (offFor >= OFF_WRIST_LOCK_MS && !pulseFelt) || offFor >= OFF_WRIST_LOCK_SENSOR_ONLY_MS
+                    val takenOff = offFor >= OFF_WRIST_LOCK_MAX_MS || if (tracker.hasOffBodySensor) {
+                        (quietFor >= OFF_WRIST_LOCK_MS && !pulseFelt) || quietFor >= OFF_WRIST_LOCK_SENSOR_ONLY_MS
                     } else {
-                        offFor >= OFF_WRIST_LOCK_HR_ONLY_MS
+                        quietFor >= OFF_WRIST_LOCK_HR_ONLY_MS
                     }
                     if (takenOff) {
                         sessionClock.offWristSince = 0L
@@ -2704,6 +2712,19 @@ fun ActiveSessionTrackingScreen(
                                 Color(0xFFFF6B6B)
                             )
                         }
+                    }
+                }
+                // Jump-like movements the watch turned down this session (the phone's live
+                // screen shows the same "N not counted")
+                if (show("jumps") && tracker.profile.detectJumps && tracker.jumpsRejected > 0) {
+                    item {
+                        Text(
+                            text = "${tracker.jumpsRejected} not counted",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = amberWarning,
+                            textAlign = TextAlign.Center
+                        )
                     }
                 }
 

@@ -57,6 +57,9 @@ object ReplayHarness {
 
         val segments = mutableListOf<Segment>()
         var drill = firstDrill
+        // The drill a segment belongs to: the recording names the next drill just before its
+        // drill_start, so the name at closing time would be the next drill's
+        var segDrill = firstDrill
         var baseJumps = 0
         var baseReps = 0
         var baseRejected = 0
@@ -65,7 +68,7 @@ object ReplayHarness {
 
         fun closeSegment() {
             segments += Segment(
-                segments.size, drill, profile,
+                segments.size, segDrill, profile,
                 // Verified jumps: the live count also holds ones still being verified
                 tracker.confirmedJumpCount - baseJumps, tracker.confirmedRepCount - baseReps, tracker.jumpsRejected - baseRejected,
                 tracker.pendingJumpCount, notes.toList(),
@@ -104,6 +107,7 @@ object ReplayHarness {
                                 }
                                 "drill_start" -> {
                                     if (hasData) closeSegment()
+                                    segDrill = drill
                                     tracker.markDrillStart()
                                     notes.removeAll { it.first == "drill_start" }
                                 }

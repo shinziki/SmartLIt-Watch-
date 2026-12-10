@@ -242,6 +242,13 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
         private const val MOVING_THRESHOLD = 0.65f
         private const val STILL_AFTER_MS = 2_500L
         /**
+         * A jolt this strong (dynamic acceleration, m/s², ~1.2 g) is a landing or a hard arm
+         * swing: a watch shaking like that is on a training wrist. Unbuckling a watch, holding it
+         * or putting it down doesn't come close. Wrist-contact sensors read "off" for a moment
+         * at landings even on a snug strap, so the off-wrist lock waits for the jolts to stop.
+         */
+        private const val WORN_JOLT = 11.8f
+        /**
          * PlayerLoad is added once a second, and not for a second in which the athlete was
          * still: the strength of the acceleration varied by less than [LOAD_STILL_SD_G] and no
          * step, rep or jump came in the last [LOAD_ACTIVE_MS]. Summed sample by sample, sensor
@@ -346,8 +353,14 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
          * Lowest max-effort jump in place, take-off to landing (~6 cm). The light part of the
          * flight alone undersold real squat jumps (arms swung up): 280 ms of it turned down
          * lower jumps by shorter athletes.
+         *
+         * Capstone demo 2026-12-07 (user: loosen jump squats a little): 220 -> 170 ms (~3.5 cm).
+         * The pilot athletes' hard-landing jump squats flew 170-200 ms (2026-12-01 16:21: 2 -> 6
+         * counted, with JumpDetector.HARD_LANDING_MIN). Recorded fake sessions unchanged.
          */
-        private const val PLYO_IN_PLACE_MIN_AIR_MS = 220L
+        private const val PLYO_IN_PLACE_MIN_AIR_MS = 170L
+        /** Jump squats: a "jump" taking off this soon after the last one landed is that same jump. */
+        private const val PLYO_JSQ_SAME_JUMP_MS = 400L
         /**
          * Tuck jumps (one at a time). Pilot 2026-12-01: bouncing on the toes counted as tuck
          * jumps. Those bounces are tiny real hops, and on the wrist they can't be told apart
@@ -447,7 +460,8 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
     /** Jumps fully verified (series / run established, heart rate backs them). */
     private var confirmedJumps = 0
     /** Jump-like movements not counted because the heart rate didn't rise (sent to the phone). */
-    var jumpsRejected = 0; private set
+    // Observable: the watch's session screen shows it ("N not counted", as on the phone)
+    var jumpsRejected by mutableIntStateOf(0); private set
     /**
      * A jump the heart rate hasn't backed up yet: when it was seen, and the heart rate it
      * needs (plyometric runs: resting level before the run + PLYO_SET_HR_RISE; 0 = none), and
@@ -668,6 +682,9 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
      * of seconds; the off-body sensor alone also reads "off" when a loose strap lifts off a
      * slim wrist during jumps.
      */
+    /** Last [WORN_JOLT] (a landing): an "off" reading while still jolting is the sensor, not a removal. */
+    @Volatile var lastJoltAt = 0L; private set
+
     fun pulseStillFelt(now: Long = clock()): Boolean =
         !hrNoContact && hrLastReliableAt > 0L && now - hrLastReliableAt < HR_CONTACT_FRESH_MS
 
@@ -898,6 +915,15 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
             note("plyo_same", "Plyo: same movement as the tuck jump at $tuckMovementAt (${sinceLanding} ms after the last landing), not another jump")
             return
         }
+        // Jump squats: one jump read twice. With the demo's lower barrier (2026-12-07) the arms
+        // swinging up out of a landing passed as a second jump 70-180 ms after it; a new jump
+        // squat needs a squat first, well over [PLYO_JSQ_SAME_JUMP_MS]. Not counted as rejected.
+        if (jumpDetector.needsClearTakeoff && plyoRunLandingAt > 0L &&
+            j.takeoffAt - plyoRunLandingAt in 0L until PLYO_JSQ_SAME_JUMP_MS
+        ) {
+            note("plyo_same", "Plyo: ${j.takeoffAt - plyoRunLandingAt} ms after the last jump squat landed: the same jump")
+            return
+        }
         // Tuck jumps: a trained model of the whole movement has the last word (TuckShapeModel;
         // none yet = the rules alone)
         val shapeModel = if (singleTuck) TuckShapeModel.MODEL else null
@@ -1010,11 +1036,23 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
      * True when the heart rate backs a jump that needs [needHr]. A plyometric run's jumps need
      * their set's rise only (see PLYO_SET_HR_RISE); other jumps need [hrSaysActive] as well
      * (and a plyo run that started without a heart-rate reading falls back to it).
+     *
+     * A plyo run's jumps are also backed once the heart rate is at [JUMP_ACTIVE_HR] or more
+     * (defense prep 2026-12-06, user: correct reps must not be turned down). After earlier
+     * drills a short set rarely adds 8 bpm on top: QA 2026-12-02 15:42 (all real) lost all 7
+     * lateral bounds at 122 -> 127 bpm, and 2026-12-01 real skater sets at 149-161 bpm stayed
+     * waiting. A faker at rest still needs the +8.
      */
     private fun hrBacks(needHr: Int, plyo: Boolean): Boolean {
+        // Capstone demo 2026-12-07 (user: average jump squats must count): jump squats aren't
+        // held for the heart rate. The wrist reading lags and wobbles while jumping: a real set
+        // (2026-12-01 15:00) read 104 then 84-92 bpm, so all 14 jumps that passed every movement
+        // check waited for +8 and were dropped. Their movement checks (clear take-off or a hard
+        // landing, two in a row) still apply. Other plyo drills keep the heart-rate check.
+        if (plyo && jumpDetector.needsClearTakeoff) return true
         val hr = heartRate
         if (hr <= 0) return false
-        if (plyo && needHr > 0) return hr >= needHr
+        if (plyo && needHr > 0) return hr >= needHr || hr >= JUMP_ACTIVE_HR
         return hrSaysActive() && hr >= needHr
     }
 
@@ -1131,6 +1169,7 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
         onBody = true
         offBodySensorSaysOn = null
         hrNoContact = false
+        lastJoltAt = 0L
         paused = false
         unlockWearer()
         wristBlips = 0
@@ -1336,7 +1375,10 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
     private fun counting(): Boolean {
         if (paused || wearerLocked) return false
         if (onBody) return true
-        return !hasOffBodySensor && clock() - offBodySince < CONTACT_DROPOUT_GRACE_MS
+        val now = clock()
+        if (now - offBodySince >= CONTACT_DROPOUT_GRACE_MS) return false
+        // A short "off" while still landing jumps is the sensor at the impact, not a removal
+        return !hasOffBodySensor || now - lastJoltAt < CONTACT_DROPOUT_GRACE_MS
     }
 
     private fun addSteps(count: Int, now: Long) {
@@ -1463,6 +1505,7 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
             lastSensorMs = now
             val magnitude = sqrt(x * x + y * y + z * z)
             val dynamicAcc = abs(magnitude - GRAVITY)
+            if (dynamicAcc > WORN_JOLT) lastJoltAt = clock()
 
             if (dynamicAcc > MOVING_THRESHOLD && onBody && !wearerLocked) {
                 lastMovementAt = now

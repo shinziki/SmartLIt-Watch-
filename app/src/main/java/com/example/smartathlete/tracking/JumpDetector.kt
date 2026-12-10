@@ -175,12 +175,48 @@ class JumpDetector {
         // feet-down fakes, so it stays at 140 ms.
         private const val IN_PLACE_MIN_WEIGHTLESS_MS = 140f
         /**
+         * Defense prep 2026-12-06 (user: correct jump squats must not be turned down): real
+         * jump squats that swing the arms in the air break the weightless stretch in two
+         * (QA 2026-12-02 15:42, all real: 240 ms weightless in all, longest piece 110 ms, down
+         * to 0.21 g). The same [IN_PLACE_MIN_WEIGHTLESS_MS] in all passes when the flight also
+         * goes this deep (~0.30 g): feet still on the ground keep weight on the wrist. The
+         * recorded feet-down fakes (QA 14:48, after ~27 s) were weightless 90-111 ms in all.
+         * A split flight must also land with a foot strike of [SPLIT_FLIGHT_MIN_LANDING]: the
+         * real ones landed 2.5-3.1 g, while the extra movements it would have passed in the
+         * 2026-12-01 15:00 session (where the user reported fakes counting) stopped at 1.7-1.9 g.
+         */
+        private const val SPLIT_FLIGHT_MAX_MIN = 2.95f
+        private const val SPLIT_FLIGHT_MIN_LANDING = 23.5f // ~2.4 g
+        /**
          * Jump squats with a clear flight (this long weightless in one go) aren't held to the
          * push length: real ones out of a deep squat measured pushes of only 30-60 ms while
          * flying 180-200 ms (QA 2026-12-02). Replayed: real 7 -> 9 of 25 (QA 15:42) and 5 -> 7
          * of 13 (QA 14:48); the feet-down fakes 2 -> 3 of 12.
          */
         private const val CLEAR_TAKEOFF_EXCUSES_PUSH_MS = 150f
+        /**
+         * Capstone defense demo, 2026-12-07 (user: loosen jump squats a little; the pilot
+         * athletes' 10 real ones were all rejected). Lighter athletes' jump squats are low and
+         * the arms break the weightless time (40-140 ms in all), and their quick push read as an
+         * arm flick, yet they land hard (pilot 2026-12-01 16:21: 3.8-7.9 g, down to 0.21-0.28 g).
+         * A landing of [HARD_LANDING_MIN] after going under [SPLIT_FLIGHT_MAX_MIN] (~0.30 g) for
+         * [HARD_LANDING_MIN_WEIGHTLESS_MS] in all passes both rules. The recorded feet-down fakes
+         * landed 1.5-2.7 g; the one harder one (4.9 g) never went under 0.57 g. 3.3 g keeps out a
+         * 3.2 g rep of the 2026-12-01 15:00 session where fakes were reported.
+         */
+        // Demo 2026-12-07, second step (user: average jump squats must count): 3.3 -> 2.8 g, the
+        // flight down to ~0.45 g (arms swinging push the wrist), 60 ms weightless in all. A
+        // feet-down jump squat (JumpSyntheticTest: 0.40 g, 2.5 g landing) still stays out.
+        private const val HARD_LANDING_MIN = 27.5f // ~2.8 g
+        private const val HARD_LANDING_MIN_WEIGHTLESS_MS = 60f
+        private const val HARD_LANDING_MAX_MIN = 4.4f
+        /**
+         * Demo 2026-12-07, second step (user: average jump squats must count): a soft landing
+         * back into the squat (as the phone's drill description asks) passes when the flight
+         * went under [SOFT_LANDING_MAX_MIN] for [SOFT_LANDING_MIN_WEIGHTLESS_MS] in all.
+         */
+        private const val SOFT_LANDING_MIN_WEIGHTLESS_MS = 100f
+        private const val SOFT_LANDING_MAX_MIN = 2.95f
         /** ...and the flight must dip below this (~0.45 g) at least once */
         private const val IN_PLACE_MAX_FLIGHT_MIN = 4.4f
         /**
@@ -716,16 +752,28 @@ class JumpDetector {
         val rebound = plyometric && flightContactMs in 0L..PLYO_REBOUND_MAX_CONTACT_MS
         val minPushMs = if (rebound) PLYO_REBOUND_MIN_PUSH_MS else if (inPlace) IN_PLACE_MIN_PUSH_MS else MIN_PUSH_MS
         soft = plyometric && allowSoftLanding && landingPeak < LANDING_PEAK && landingPeak >= BOX_LANDING_PEAK
+        // Jump squats: a short flight that lands hard (see HARD_LANDING_MIN), or a light moment
+        // long enough before a soft landing (see SOFT_LANDING_MIN_WEIGHTLESS_MS)
+        val hardLanding = needsClearTakeoff && (
+            (landingPeak >= HARD_LANDING_MIN && flightMinMag < HARD_LANDING_MAX_MIN &&
+                strictMs >= HARD_LANDING_MIN_WEIGHTLESS_MS) ||
+                (flightMinMag < SOFT_LANDING_MAX_MIN && strictMs >= SOFT_LANDING_MIN_WEIGHTLESS_MS))
         val why = when {
-            pushMs < minPushMs && !(needsClearTakeoff && strictRunMs >= CLEAR_TAKEOFF_EXCUSES_PUSH_MS) ->
+            // A fast wrist swing can produce both a light dip and a hard stop.
+            needsClearTakeoff && armSwing && spin > MAX_FLIGHT_SPIN ->
+                "rapid wrist rotation during jump squat"
+            pushMs < minPushMs && !hardLanding &&
+                !(needsClearTakeoff && strictRunMs >= CLEAR_TAKEOFF_EXCUSES_PUSH_MS) ->
                 "push only ${pushMs}ms (arm flick, not legs)"
             // A jump in place must really leave the ground (tuck jumps are judged on their own rules)
-            needsClearTakeoff && strictRunMs < IN_PLACE_MIN_WEIGHTLESS_MS ->
+            needsClearTakeoff && strictRunMs < IN_PLACE_MIN_WEIGHTLESS_MS && !hardLanding &&
+                !(strictMs >= IN_PLACE_MIN_WEIGHTLESS_MS && flightMinMag < SPLIT_FLIGHT_MAX_MIN &&
+                    landingPeak >= SPLIT_FLIGHT_MIN_LANDING) ->
                 "weightless only ${strictRunMs.toInt()}ms in one go (didn't leave the ground)"
             needsClearTakeoff && flightMinMag > IN_PLACE_MAX_FLIGHT_MIN ->
                 "never weightless, lowest ${"%.2f".format(flightMinMag / G)}g (feet still on the ground)"
             // Every plyometric jump: the feet must be seen to leave the ground
-            plyometric && !liftOffShown() ->
+            plyometric && !hardLanding && !liftOffShown() ->
                 "no lift-off seen (weightless ${strictRunMs.toInt()}ms in one go, lowest ${"%.2f".format(flightMinMag / G)}g" +
                     (if (tuck) ", ${impactAt - flightStart}ms up" else "") +
                     (if (sidewaysBound) ", ${"%.1f".format(landingPeak / G)}g landing" else "") + ")"

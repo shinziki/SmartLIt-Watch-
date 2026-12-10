@@ -218,6 +218,16 @@ class JumpSyntheticTest {
     }
 
     @Test
+    fun jumpSquatRejectsRapidArmRotationEvenWithAClearFlight() {
+        val swing = Signal().jump(flightMs = 200, flightSpin = 7f)
+        val result = run(swing, armSwing = true, clearTakeoff = true, plyo = true)
+        assertEquals(result.reasons.joinToString("\n"), 0, result.jumps)
+        assertEquals(1, result.swings)
+        val jump = run(Signal().jump(flightMs = 200), armSwing = true, clearTakeoff = true, plyo = true)
+        assertEquals(jump.reasons.joinToString("\n"), 1, jump.jumps)
+    }
+
+    @Test
     fun realJumpSquatStillCounts() {
         // The lowest real one recorded: ~190 ms truly weightless in one stretch
         val r = run(Signal().jump(flightMs = 200, landG = 1.8f), armSwing = true, clearTakeoff = true)
