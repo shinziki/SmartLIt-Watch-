@@ -47,8 +47,15 @@ class DrillRecordStore(context: Context) {
         save(load().filterNot { sameDrill(it, sid, index) } + record)
     }
 
-    /** Oldest record still waiting, or null. */
-    fun next(): JSONObject? = load().firstOrNull()
+    // Give every drill a retry even if the phone cannot match an older run.
+    private var cursor = 0
+    fun next(): JSONObject? {
+        val records = load()
+        if (records.isEmpty()) return null
+        val index = cursor % records.size
+        cursor = (index + 1) % records.size
+        return records[index]
+    }
 
     /** The phone has this record; drop it. */
     fun ack(sid: String, index: Int) {

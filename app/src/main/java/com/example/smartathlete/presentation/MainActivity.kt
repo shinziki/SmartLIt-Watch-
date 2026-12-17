@@ -289,8 +289,7 @@ class DrillTrack {
     var startSecs = 0
     /** Time actually spent in the drill (pauses and the rest after it excluded) */
     var activeMs = 0L
-    /** The phone was out of range at some point during this drill */
-    var hadGap = false
+
 }
 
 /**
@@ -1361,7 +1360,9 @@ class MainActivity : ComponentActivity() {
                 val tracking = sess != null && !isCountdownActive
                 val prevSid = drillTrack.sid
                 if (prevSid != null && (!tracking || sess?.sid != prevSid || currentDrillIndex != drillTrack.index)) {
-                    if (drillTrack.hadGap) {
+                    // A connected GATT link can still lose packets. Keep every finished
+                    // drill until the phone confirms that it has saved the record.
+                    if (drillTrack.activeMs > 0L || !tracking) {
                         val sessionOver = !tracking || sess?.sid != prevSid
                         recordStore.add(
                             tracker.drillRecord(
@@ -1386,7 +1387,6 @@ class MainActivity : ComponentActivity() {
                     drillTrack.name = sess.drills.getOrNull(currentDrillIndex)?.name ?: "Drill ${currentDrillIndex + 1}"
                     drillTrack.startSecs = elapsedSeconds
                     drillTrack.activeMs = 0L
-                    drillTrack.hadGap = !phoneConnected
                     tracker.markDrillStart()
                     setProgress.reset(currentDrillIndex)
                 }
@@ -1592,7 +1592,6 @@ class MainActivity : ComponentActivity() {
                         lastSentAt = now
                         sentJumps = tracker.jumps
                         sentReps = tracker.reps
-                        if (!phoneConnected) drillTrack.hadGap = true
 
                         val sess = activeSessionState
 
@@ -2716,10 +2715,10 @@ fun ActiveSessionTrackingScreen(
                 }
                 // Jump-like movements the watch turned down this session (the phone's live
                 // screen shows the same "N not counted")
-                if (show("jumps") && tracker.profile.detectJumps && tracker.jumpsRejected > 0) {
+                if (tracker.profile.detectJumps || tracker.profile.countReps) {
                     item {
                         Text(
-                            text = "${tracker.jumpsRejected} not counted",
+                            text = "${tracker.jumpsRejected + tracker.repsRejected} rejected",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = amberWarning,

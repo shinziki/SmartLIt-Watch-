@@ -119,6 +119,23 @@ class SitUpConeSyntheticTest {
     }
 
     @Test
+    fun briskSitUpsWithReducedWristTravelCount() {
+        val (count, notes) = replay(SensorProfile.REPS, "Sit-ups", sitUps(10, 60f, repMs = 1200))
+        assertEquals("10 brisk sit-ups: $notes", 10, count)
+    }
+
+    @Test
+    fun shallowCyclesAreRejectedOncePerAttempt() {
+        val tracker = WorkoutSensorTracker(null)
+        tracker.startReplay(SensorProfile.REPS, "Sit_ups", gyro = true, barometer = false, hrSensor = false)
+        for (s in sitUps(5, 40f)) {
+            tracker.replaySample(s.t, s.a[0], s.a[1], s.a[2], s.w[0], s.w[1], s.w[2], true)
+        }
+        assertEquals(0, tracker.reps)
+        assertEquals(5, tracker.repsRejected)
+    }
+
+    @Test
     fun pullingTheHeadForwardLyingDownDoesNotCount() {
         val (count, notes) = replay(SensorProfile.REPS, "Sit-ups", sitUps(10, 40f))
         assertEquals("neck pulls: $notes", 0, count)

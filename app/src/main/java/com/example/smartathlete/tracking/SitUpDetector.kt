@@ -31,6 +31,8 @@ class SitUpDetector {
     /** Each decision, for the log and diagnostics */
     var log: ((String) -> Unit)? = null
 
+    var onRejected: (() -> Unit)? = null
+
     /** Turn (degrees) of the last counted rep, to compare rep sizes */
     var lastTurnDeg = 0f; private set
 
@@ -65,12 +67,14 @@ class SitUpDetector {
 
     /** First half of a rep, waiting for the way back */
     private var pending: Half? = null
+    private var shortHalfAt = 0L
     /** The axis this set's reps turn about (watch coordinates), null = none yet */
     private var setAxis: FloatArray? = null
     private var lastRepAt = 0L
 
     fun reset() {
         primed = false
+        shortHalfAt = 0L
         pending = null
         setAxis = null
         lastRepAt = 0L
@@ -153,10 +157,20 @@ class SitUpDetector {
 
     private fun onHalf(h: Half): Boolean {
         if (h.deg < MIN_TURN_DEG) {
+            // A shallow out-and-back is one rejected attempt, not two.
+            if (h.deg >= NOTE_DEG) {
+                if (pending != null || (shortHalfAt > 0L && h.endAt - shortHalfAt <= REP_MAX_MS)) {
+                    onRejected?.invoke()
+                    shortHalfAt = 0L
+                } else {
+                    shortHalfAt = h.endAt
+                }
+            }
             if (h.deg >= NOTE_DEG) log?.invoke("Sit-up not counted: turned only ${"%.0f".format(h.deg)}° (didn't sit up / lie back)")
             pending = null
             return false
         }
+        shortHalfAt = 0L
         val p = pending
         if (p == null) {
             pending = h
@@ -165,6 +179,7 @@ class SitUpDetector {
         pending = null
         val why = judge(p, h)
         if (why != null) {
+            onRejected?.invoke()
             log?.invoke("Sit-up not counted: $why")
             return false
         }
@@ -206,7 +221,7 @@ class SitUpDetector {
     companion object {
         private const val G = 9.80665f
         /** Gravity smoothing (s): impacts out, the turn of a rep in */
-        private const val SMOOTH_S = 0.15f
+        private const val SMOOTH_S = 0.09f
         private const val MOVE_SMOOTH_S = 0.05f
         /** A half needs at least this much turn before it can end */
         private const val HALF_MIN_DEG = 20f
@@ -220,7 +235,7 @@ class SitUpDetector {
         /** Halves smaller than a sit-up are only logged from this size up */
         private const val NOTE_DEG = 25f
         /** Smallest turn of a half that is a sit-up (see the class comment) */
-        const val MIN_TURN_DEG = 55f
+        const val MIN_TURN_DEG = 50f
         /** Nothing moving this long: start over */
         private const val HALF_MAX_MS = 6_000L
         private const val MIN_REP_MS = 900L
@@ -234,7 +249,8 @@ class SitUpDetector {
         /** Wrist acceleration besides gravity (m/s², ~0.6 g): the hands ride on the head */
         private const val MAX_MOVE = 6.0f
         /** Fastest believable turn (rad/s); a flick is faster */
-        private const val MAX_SPIN = 4.0f
+        // An 80 degree rise in 0.6 s peaks near 3.7 rad/s, before sensor noise.
+        private const val MAX_SPIN = 5.2f
         /** Rotation measured by the gyroscope at most this × the tilt (a twirl turns a lot for little tilt) */
         private const val MAX_TWIRL = 1.8f
         /** Same axis as the set's last rep: |cos| at least this (~45°) */

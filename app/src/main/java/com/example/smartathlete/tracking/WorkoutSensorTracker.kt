@@ -50,8 +50,9 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
         GENERIC(2.2f, 600L, 6_000L, false);
 
         companion object {
+            private val separators = Regex("[-_\\p{Pd}\\s]+")
             fun forDrill(name: String?): RepStyle {
-                val n = name?.lowercase() ?: return GENERIC
+                val n = name?.lowercase()?.replace(separators, "-") ?: return GENERIC
                 return when {
                     "jack" in n -> JACK
                     "burpee" in n -> BURPEE
@@ -177,7 +178,10 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
     var plyoStyles: Set<PlyoStyle> = PlyoStyle.entries.toSet(); private set
 
     /** Sit-ups (hands behind the head), see SitUpDetector */
-    private val sitUps = SitUpDetector().apply { log = { note("situp_judge", it) } }
+    private val sitUps = SitUpDetector().apply {
+        log = { note("situp_judge", it) }
+        onRejected = { repsRejected++ }
+    }
     /** Zig-zag shuffle: counted in cones, see ConeShuffleDetector */
     private val cones = ConeShuffleDetector().apply { log = { note("cone_judge", it) } }
     /** The current drill is counted in cones (its "reps" are cones reached) */
@@ -462,6 +466,7 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
     /** Jump-like movements not counted because the heart rate didn't rise (sent to the phone). */
     // Observable: the watch's session screen shows it ("N not counted", as on the phone)
     var jumpsRejected by mutableIntStateOf(0); private set
+    var repsRejected by mutableIntStateOf(0); private set
     /**
      * A jump the heart rate hasn't backed up yet: when it was seen, and the heart rate it
      * needs (plyometric runs: resting level before the run + PLYO_SET_HR_RISE; 0 = none), and
@@ -1131,8 +1136,11 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
         put("ac", accelBursts - drillStartAccel)
         put("ha", if (drillHrCount > 0) Math.round(drillHrSum.toDouble() / drillHrCount).toInt() else 0)
         put("hm", drillHrMax)
+        put("jrej", jumpsRejected)
+        put("rrej", repsRejected)
         put("done", done)
         if (done) {
+            put("finishedAt", System.currentTimeMillis())
             put("tot", JSONObject().apply {
                 put("st", steps)
                 put("m", Math.round(meters * 10) / 10.0)
@@ -1151,6 +1159,8 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
         jumps = 0
         confirmedJumps = 0
         jumpsRejected = 0
+        repsRejected = 0
+        sitUps.reset()
         pendingJumps.clear()
         hrHistory.clear()
         drillJumpCandidates = 0
@@ -1342,7 +1352,7 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
         Locale.US,
         "{\"sid\":%s,\"secs\":%d,\"dsecs\":$drillSecs,\"sd\":$setsDone,\"st\":$setTaps,\"steps\":%d,\"meters\":%.1f,\"jumps\":%d,\"reps\":%d,\"bpm\":%d,\"moving\":%b,\"paused\":%b," +
             "\"drill\":%d,\"load\":%.1f,\"spd\":%.1f,\"cad\":%d,\"prof\":\"%s\",\"onBody\":%b,\"completed\":%b,\"why\":%s," +
-            "\"lock\":%b,\"lockWhy\":%s,\"blip\":%d,\"hrj\":%d,\"jrej\":%d," +
+            "\"lock\":%b,\"lockWhy\":%s,\"blip\":%d,\"hrj\":%d,\"jrej\":%d,\"rrej\":$repsRejected," +
             "\"acc\":%d,\"bspd\":%.1f,\"pit\":%d,\"rol\":%d,\"ori\":[%d,%d,%d,%d],\"hro\":$heartRateSensorOn}",
         sid?.let { JSONObject.quote(it) } ?: "null", secs, steps, meters, jumps, reps, heartRate, isMoving, isPaused,
         drill, playerLoad, speedKmh(), cadenceSpm().toInt(), profile.key, onBody, completed,
@@ -1723,6 +1733,7 @@ class WorkoutSensorTracker(private val sensorManager: SensorManager?) {
                 else -> null
             }
             if (why != null) {
+                repsRejected++
                 note("rep_reject", "Rep not counted ($style): $why")
                 // A faked movement breaks the set: the next reps must show the rhythm again
                 if (heldReps > 0) heldReps = 0
